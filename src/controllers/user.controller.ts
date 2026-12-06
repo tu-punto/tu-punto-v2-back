@@ -8,6 +8,7 @@ import { UserService } from "../services/user.service";
 import { generateToken } from "../helpers/jwt";
 import { getJwtSecret } from "../config/secrets";
 import { VendedorModel } from "../entities/implements/VendedorSchema"; 
+import { getSellerToolsConfig, sellerToolEnabled } from "../services/sellerTools.service";
 import { TrabajadorModel } from "../entities/implements/TrabajadorSchema";
 import { UserModel } from "../entities/implements/UserSchema";
 import { VentaModel } from "../entities/implements/VentaSchema";
@@ -539,8 +540,10 @@ export const getUserInfoController = async (req: Request, res: Response) => {
       });
       userObj.seller_can_access_inventory = userObj.seller_has_commission_service === true;
       userObj.seller_is_external = sellerAccessData?.is_external === true;
-      userObj.seller_can_access_dashboard = sellerAccessData?.can_access_seller_dashboard === true;
-      userObj.seller_can_access_personal_inventory = sellerAccessData?.can_access_personal_inventory === true;
+      const toolsConfig = await getSellerToolsConfig();
+      userObj.seller_can_access_dashboard = sellerToolEnabled(sellerAccessData, toolsConfig, "dashboard");
+      userObj.seller_can_access_personal_inventory = sellerToolEnabled(sellerAccessData, toolsConfig, "inventory");
+      userObj.seller_can_access_stock_alerts = sellerToolEnabled(sellerAccessData, toolsConfig, "alerts");
       userObj.seller_amortizacion = sellerAccessData?.amortizacion ?? null;
       userObj.seller_precio_paquete = sellerAccessData?.precio_paquete ?? null;
     }

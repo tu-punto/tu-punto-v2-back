@@ -355,6 +355,10 @@ const VentaExternaSchema = new Schema({
         type: Date,
         required: false,
     },
+    pickup_fee_first_after_days: {
+        type: Number,
+        required: false,
+    },
     public_tracking_ready_for_pickup_whatsapp_sent_at: {
         type: Date,
         required: false,

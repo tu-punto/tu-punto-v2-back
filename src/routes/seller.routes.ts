@@ -2,8 +2,14 @@ import { Router } from "express";
 import * as SellerController from '../controllers/seller.controller'
 import { requireRole, requireSellerFeature, requireSellerOwnership } from "../middlewares/auth.middleware";
 import upload from "../config/multerConfig";
+import * as SellerToolsController from "../controllers/sellerTools.controller";
 
 const sellerRouter = Router();
+
+sellerRouter.get('/tools/config', requireRole("admin", "operator", "superadmin"), SellerToolsController.getConfig);
+sellerRouter.put('/tools/config', requireRole("superadmin"), SellerToolsController.updateConfig);
+sellerRouter.get('/tools/offer', requireRole("seller"), SellerToolsController.getOffer);
+sellerRouter.post('/tools/offer', requireRole("seller"), SellerToolsController.respondOffer);
 
 sellerRouter.get('/summary/services', requireRole("admin"), SellerController.getServicesSummary);
 sellerRouter.get('/clients/status', requireRole("admin"), SellerController.getClientsStatusList);

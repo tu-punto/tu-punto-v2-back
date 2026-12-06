@@ -32,6 +32,13 @@ export const VendedorSchema = new Schema({
   is_external: { type: Boolean, default: false },
   can_access_seller_dashboard: { type: Boolean, default: false },
   can_access_personal_inventory: { type: Boolean, default: false },
+  can_access_stock_alerts: { type: Boolean, default: false },
+  seller_tools_offer_version: { type: Number, default: 0 },
+  seller_tools_prices: {
+    dashboard: { type: Number, min: 0, default: null },
+    inventory: { type: Number, min: 0, default: null },
+    alerts: { type: Number, min: 0, default: null },
+  },
 
   saldo_pendiente: {
     type: Number,

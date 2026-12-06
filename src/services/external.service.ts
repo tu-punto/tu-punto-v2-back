@@ -12,6 +12,7 @@ import { SimplePackageBranchPriceModel } from "../entities/implements/SimplePack
 import { OrderGuideWhatsappService } from "./orderGuideWhatsapp.service";
 import { PackageEscalationConfigService } from "./packageEscalationConfig.service";
 import { calculateLatePickupFee, resolveBranchPickupFeeStart } from "../utils/latePickupFee";
+import { countExternalPickupFines } from "../utils/externalPickupFine";
 import { TrackingFreezeService } from "./trackingFreeze.service";
 import { assertEditableIfNotDeliveredOlderThanFiveDays } from "./deliveryEditGuard";
 import { READY_FOR_PICKUP_STATUS, resolveBranchTransferInitialStatus } from "../utils/branchTransferStatus";
@@ -116,7 +117,7 @@ const resolveLatePickupFeeForExternalDelivery = (row: any, pickedUpAt: unknown) 
       moment.tz(start, "America/La_Paz"),
       "days"
     );
-    const weeks = Math.max(0, Math.floor(elapsedDays / 7));
+    const weeks = countExternalPickupFines(elapsedDays, row?.pickup_fee_first_after_days);
     const basePrice = roundCurrency(Number(row?.precio_paquete || 0));
     const cappedGross = Math.min(
       Math.max(0, Number(snapshot?.fee_cap || 0)),
@@ -623,6 +624,7 @@ const buildExternalRecord = async (input: any, index = 0): Promise<IVentaExterna
     estado_pedido: estadoPedido,
     pickup_fee_started_at:
       estadoPedido === READY_FOR_PICKUP_STATUS ? moment().tz("America/La_Paz").toDate() : undefined,
+    pickup_fee_first_after_days: estadoPedido === READY_FOR_PICKUP_STATUS ? 14 : undefined,
     delivered,
     is_external: true,
     hora_entrega_real: delivered
@@ -1042,6 +1044,11 @@ const updateExternalSaleByID = async (id: string, externalSale: any, options?: {
     service_origin: serviceOrigin,
     public_tracking_ready_for_pickup_at: nextReadyAt,
     ...((usesPackagePricingV2 || usesCourierPricing) ? { pickup_fee_started_at: nextPickupFeeStartedAt } : {}),
+    ...(usesPackagePricingV2 && serviceOrigin === "external" && !usesCourierPricing && nextStatus === READY_FOR_PICKUP_STATUS
+      ? { pickup_fee_first_after_days: existing.estado_pedido === READY_FOR_PICKUP_STATUS && existing.pickup_fee_started_at
+          ? existing.pickup_fee_first_after_days
+          : 14 }
+      : {}),
   };
 
   if (serviceOrigin === "simple_package" || serviceOrigin === "external") {

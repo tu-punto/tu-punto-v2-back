@@ -73,6 +73,7 @@ export interface IVentaExterna {
     public_tracking_schedule_base_at?: Date;
     public_tracking_ready_for_pickup_at?: Date;
     pickup_fee_started_at?: Date;
+    pickup_fee_first_after_days?: number;
     public_tracking_ready_for_pickup_whatsapp_sent_at?: Date;
     public_tracking_frozen?: boolean;
     public_tracking_frozen_status?: string;
