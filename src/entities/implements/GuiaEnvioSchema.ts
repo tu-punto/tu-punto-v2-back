@@ -43,6 +43,13 @@ const GuiaEnvioSchema = new Schema({
     },
     isRegistrado: {
         type: Boolean
+    },
+    lista_recibida: {
+        type: Boolean
+    },
+    lista_rechazada: {
+        type: Boolean,
+        default: false
     }
 },{
     collection: 'GuiaEnvio',

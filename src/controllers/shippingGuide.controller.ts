@@ -81,6 +81,7 @@ export const uploadShipping = async (req: Request, res: Response) => {
             fecha_subida: new Date(),
             lista_productos_keys: [],
             isRegistrado: false,
+            lista_recibida: false,
         }
         if (guideImage) {
             const imagen_s3_key = await uploadFileToS3(guideImage.buffer, guideImage.originalname, guideImage.mimetype);
@@ -126,6 +127,7 @@ export const markAsRegistered = async (req: Request, res: Response) => {
     try {
         const { id } = req.params;
         const updatedShipping = await ShippingGuideService.markAsRegistered(id);
+        if (!updatedShipping) return res.status(409).json({ success: false, message: "La lista no existe o fue rechazada" });
         res.json({ status: true, updatedShipping });
     } catch (error) {
         console.log(error);
@@ -133,11 +135,23 @@ export const markAsRegistered = async (req: Request, res: Response) => {
     }
 }
 
+export const markListReceived = async (req: Request, res: Response) => {
+    try {
+        const updatedShipping = await ShippingGuideService.markListReceived(req.params.id);
+        if (!updatedShipping) return res.status(409).json({ success: false, message: "La lista no existe o fue rechazada" });
+        return res.json({ status: true, updatedShipping });
+    } catch (error) {
+        console.error(error);
+        return res.status(500).json({ error: "Internal Server Error" });
+    }
+};
+
 export const updateObservations = async (req: Request, res: Response) => {
     try {
         const { id } = req.params;
         const observaciones = String(req.body?.observaciones || "");
-        const updatedShipping = await ShippingGuideService.updateObservations(id, observaciones);
+        const updatedShipping = await ShippingGuideService.updateObservations(id, observaciones, req.body?.rechazar === true);
+        if (!updatedShipping) return res.status(404).json({ success: false, message: "Lista no encontrada" });
         res.json({
             status: true,
             updatedShipping

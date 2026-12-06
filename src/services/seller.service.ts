@@ -561,7 +561,7 @@ const getSellerAlerts = async (includeRows = false) => {
 };
 
 const PAYMENT_LIMIT_KEY = "global";
-const SELLER_VISIBLE_LIMIT_BUFFER = 20000;
+const SELLER_VISIBLE_LIMIT_BUFFER = 30000;
 
 const getSellerPaymentLimit = async () => {
   const config = await SellerPaymentLimitModel.findOne({ configKey: PAYMENT_LIMIT_KEY }).lean();
