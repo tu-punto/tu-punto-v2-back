@@ -30,11 +30,13 @@ async function main() {
     const historyCourierPaid: any = await VentaExternaModel.create({ ...historyBase, cobros_paqueteria: [{ clave: "history-courier-00001", receptor: "paqueteria", pagador: "comprador", monto: 10, fecha: historyDate, registrado_por: "test" }] });
     const historyTpPaid: any = await VentaExternaModel.create({ ...historyBase, cobros_paqueteria: [{ clave: "history-tupunto-00001", receptor: "tupunto", pagador: "comprador", monto: 10, fecha: historyDate, registrado_por: "test" }] });
     const historySellerPaid: any = await VentaExternaModel.create({ ...historyBase, monto_paga_vendedor: 10, monto_paga_comprador: 0, deuda_comprador: 0, subtotal_efectivo: 0, metodo_pago: "efectivo", cobros_paqueteria: [{ clave: "history-seller-000001", receptor: "tupunto", pagador: "vendedor", monto: 10, fecha: historyDate, registrado_por: "test" }] });
+    const historyCourierCreated: any = await VentaExternaModel.create({ ...historyBase, creado_por_paqueteria: true, origen_sucursal: branch._id, destino_sucursal: undefined, destino_paqueteria: company, estado_pedido: "PARA ENVIAR A OTRA SUCURSAL", delivered: false, monto_paga_vendedor: 10, monto_paga_comprador: 0, deuda_comprador: 0, subtotal_efectivo: 0, metodo_pago: "efectivo", cobros_paqueteria: [{ clave: "history-created-00001", receptor: "tupunto", pagador: "vendedor", monto: 10, fecha: historyDate, registrado_por: "test" }] });
     const history = await ShippingService.getDailySalesHistory("2026-06-01", String(branch._id), false);
     assert.ok(!history.resumen.some((item: any) => String(item.external_sale_id) === String(historyCourierPaid._id)), "La caja no incluye el cobro recibido por la paquetería");
     assert.ok(history.resumen.some((item: any) => String(item.external_sale_id) === String(historyTpPaid._id) && item.subtotal_efectivo === 10), "La caja incluye el cobro verificado por Tu Punto");
     assert.ok(history.resumen.some((item: any) => String(item.external_sale_id) === String(historySellerPaid._id) && item.exclude_from_box_close === true), "El pago del vendedor queda visible pero no duplica el ingreso de servicio");
-    await VentaExternaModel.deleteMany({ _id: { $in: [historyCourierPaid._id, historyTpPaid._id, historySellerPaid._id] } });
+    assert.ok(history.resumen.some((item: any) => String(item.external_sale_id) === String(historyCourierCreated._id) && !item.exclude_from_box_close && item.subtotal_efectivo === 10), "El pago automático de origen Tu Punto se incluye en caja como efectivo");
+    await VentaExternaModel.deleteMany({ _id: { $in: [historyCourierPaid._id, historyTpPaid._id, historySellerPaid._id, historyCourierCreated._id] } });
     const suppressed = await OrderGuideWhatsappService.sendPickupReadyMessage({ _id: new Types.ObjectId(), destino_paqueteria: company, numero_guia: "TEST-2", telefono_comprador: "59100000000" });
     assert.equal(suppressed.sentCount, 0, "No se envía WhatsApp a destinos de paquetería");
     assert.equal(suppressed.attempts.length, 0, "No se intenta enviar ningún mensaje");
@@ -44,6 +46,21 @@ async function main() {
       assert.equal(toBranch.attempts.filter((attempt) => attempt.type === "seller").length, 0, "No se prepara aviso al vendedor de paquetería");
     }
     await PaqueteriaModel.create({ _id: company, nombre: "Prueba", activo: true, tipo: "operativa" });
+    await PaqueteriaModel.updateOne({ _id: company }, { tarifa_pequena: 10, tarifa_grande: 15 });
+    const fromBranch: any = await SimplePackageBranchPriceModel.create({ origen_sucursal: branch._id, destino_sucursal: branch._id, destino_tipo: "paqueteria", destino_paqueteria: company, precio: 1 });
+    const fromCourier: any = await SimplePackageBranchPriceModel.create({ origen_sucursal: branch._id, destino_sucursal: branch._id, origen_tipo: "paqueteria", origen_paqueteria: company, precio: 1 });
+    for (const [route, receiver, paid] of [[fromBranch, "tupunto", "si"], [fromCourier, "paqueteria", "mixto"]] as const) {
+      const creation = response(); (creation.locals.auth as any).paqueteriaId = String(company);
+      await createMyCourierOrders({ body: { ruta_id: String(route._id), comprador: "Prueba", descripcion_paquete: "Pago automático", esta_pagado: paid, monto_paga_vendedor: 4 } } as any, creation as any);
+      assert.equal(creation.code, 201, JSON.stringify(creation.body));
+      const created: any = await VentaExternaModel.findById(creation.body.data[0]._id).lean();
+      assert.equal(created.cobros_paqueteria[0].receptor, receiver);
+      assert.equal(created.cobros_paqueteria[0].monto, paid === "si" ? 10 : 4);
+      if (receiver === "tupunto") assert.equal(created.metodo_pago, "efectivo");
+      assert.equal(creation.body.data[0].costo_delivery, undefined);
+      assert.equal(creation.body.data[0].paqueteria_pricing_snapshot.tarifa_ruta, undefined);
+      await VentaExternaModel.deleteOne({ _id: created._id });
+    }
     const importRoute: any = await SimplePackageBranchPriceModel.create({ origen_sucursal: new Types.ObjectId(), destino_sucursal: new Types.ObjectId(), destino_tipo: "paqueteria", destino_paqueteria: company, precio: 1 });
     const importInput = { ruta_id: String(importRoute._id), comprador: "Prueba", descripcion_paquete: "Importado", esta_pagado: "no", importacion_token: "a".repeat(64), importacion_fila: 2, importacion_total: 1 };
     const importResponse = response(); (importResponse.locals.auth as any).paqueteriaId = String(company);

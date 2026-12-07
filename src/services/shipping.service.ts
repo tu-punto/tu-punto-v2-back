@@ -2330,7 +2330,7 @@ const getDailySalesHistory = async (
         subtotal_qr: sellerPaymentTotals.subtotalQr,
         // Seller payments for courier orders are already recorded as service
         // income; keep the history row but avoid adding it twice to the close.
-        exclude_from_box_close: Boolean(sale?.paqueteria),
+        exclude_from_box_close: Boolean(sale?.paqueteria) && !(sale?.creado_por_paqueteria && sale?.origen_sucursal),
         esta_pagado: sale.esta_pagado,
         is_external: true,
         productos_busqueda: productosBusqueda,

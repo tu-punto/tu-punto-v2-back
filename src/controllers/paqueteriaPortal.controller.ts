@@ -22,7 +22,7 @@ export const listMyCourierRoutes = async (_req: Request, res: Response) => {
   if (!courier) return res.status(403).json({ success: false, msg: "Paquetería no habilitada" });
   const routes = await SimplePackageBranchPriceModel.find({ $or: [{ destino_tipo: "paqueteria", destino_paqueteria: courier._id }, { origen_tipo: "paqueteria", origen_paqueteria: courier._id }] })
     .populate({ path: "origen_sucursal", select: "_id nombre" }).populate({ path: "destino_sucursal", select: "_id nombre" }).lean();
-  return res.json({ success: true, data: routes.filter((route: any) => route.origen_tipo === "paqueteria" ? route.destino_sucursal : route.origen_sucursal) });
+  return res.json({ success: true, data: routes.filter((route: any) => route.origen_tipo === "paqueteria" ? route.destino_sucursal : route.origen_sucursal).map((route: any) => { const { precio, ...visible } = route; return visible; }) });
 };
 export const updateMyCourierPrices = async (req: Request, res: Response) => {
   const courier = await getCourier(res);
@@ -41,7 +41,9 @@ const calculateFine = (row: any, now = new Date()) => {
 };
 const present = (row: any) => {
   const fine = calculateFine(row);
-  return { ...row, multa_actual: fine, total_a_cobrar: money(Number(row.deuda_comprador || 0) + fine) };
+  const { precio_entre_sucursal, cargo_delivery, costo_delivery, delivery_spaces, paqueteria_pricing_snapshot, ...visible } = row;
+  const { tarifa_ruta, ...snapshot } = paqueteria_pricing_snapshot || {};
+  return { ...visible, paqueteria_pricing_snapshot: snapshot, multa_actual: fine, total_a_cobrar: money(Number(row.deuda_comprador || 0) + fine) };
 };
 const normalizePayment = (value: unknown) => (["si", "no", "mixto"].includes(String(value)) ? String(value) : "no") as "si" | "no" | "mixto";
 
@@ -49,7 +51,8 @@ export const listMyCourierOrders = async (req: Request, res: Response) => {
   const id = courierId(res);
   const query: any = { paqueteria: id };
   if (req.query.status) query.estado_pedido = String(req.query.status);
-  const rows = await VentaExternaModel.find(query).sort({ fecha_pedido: -1 }).lean();
+  const rows = await VentaExternaModel.find(query).sort({ fecha_pedido: -1 })
+    .populate({ path: "origen_sucursal", select: "_id nombre" }).populate({ path: "destino_sucursal", select: "_id nombre" }).lean();
   return res.json({ success: true, data: rows.map(present) });
 };
 
@@ -79,7 +82,9 @@ export const createMyCourierOrders = async (req: Request, res: Response) => {
       const paid = normalizePayment(input.esta_pagado);
       const packageSize = input.package_size === "grande" ? "grande" : "estandar";
       const importId = isImport ? new Types.ObjectId(createHash("sha256").update(`${courier._id}:${importToken}:${importRow}`).digest("hex").slice(0, 24)) : undefined;
-      const importFingerprint = isImport ? createHash("sha256").update(JSON.stringify([routeId, buyer, phone, description, paid, packageSize, Number(input.monto_paga_vendedor || 0), input.vendedor_pagado === true, importCount])).digest("hex") : undefined;
+      const fingerprintParts: unknown[] = [routeId, buyer, phone, description, paid, packageSize, Number(input.monto_paga_vendedor || 0), input.vendedor_pagado === true, importCount];
+      if (input.carnet_vendedor || input.vendedor || input.telefono_vendedor) fingerprintParts.push(String(input.carnet_vendedor || "").trim(), String(input.vendedor || "").trim(), String(input.telefono_vendedor || "").trim());
+      const importFingerprint = isImport ? createHash("sha256").update(JSON.stringify(fingerprintParts)).digest("hex") : undefined;
       if (importId) {
         const existing: any = await VentaExternaModel.findById(importId).select("+importacion_huella").lean();
         if (existing) {
@@ -98,12 +103,13 @@ export const createMyCourierOrders = async (req: Request, res: Response) => {
         ...(importId ? { _id: importId, importacion_huella: importFingerprint } : {}),
         paqueteria: courier._id, creado_por_paqueteria: true, paqueteria_codigo_guia: courier.codigo_guia,
         paqueteria_pricing_snapshot: { fixed_price: fixed, fine_every_days: courier.multa_cada_dias, fine_amount: courier.monto_multa, monto_para_tupunto: courier.monto_para_tupunto, paga_delivery: courier.paga_delivery, ruta_id: route._id, tarifa_ruta: routePricing.total },
-        carnet_vendedor: `PAQ-${courier.codigo_guia}`, vendedor: courier.nombre, telefono_vendedor: "",
+        carnet_vendedor: String(input.carnet_vendedor || `PAQ-${courier.codigo_guia}`).trim(), vendedor: String(input.vendedor || courier.nombre).trim(), telefono_vendedor: String(input.telefono_vendedor || "").trim(),
         numero_paquete: index + 1, comprador: buyer, telefono_comprador: phone, descripcion_paquete: description,
         fecha_pedido: new Date(), service_origin: "external", package_size: packageSize, precio_paquete: fixed, precio_paquete_unitario: fixed,
         precio_entre_sucursal: 0, precio_total: fixed, cargo_delivery: 0, costo_delivery: 0,
         esta_pagado: paid, monto_paga_vendedor: sellerAmount, monto_paga_comprador: buyerAmount,
-        cobros_paqueteria: input.vendedor_pagado === true && sellerAmount > 0 ? [{ clave: new Types.ObjectId().toHexString(), receptor: "paqueteria", pagador: "vendedor", monto: sellerAmount, fecha: new Date(), registrado_por: String(res.locals.auth?.id || "sistema") }] : [],
+        cobros_paqueteria: sellerAmount > 0 ? [{ clave: new Types.ObjectId().toHexString(), receptor: reverse ? "paqueteria" : "tupunto", pagador: "vendedor", monto: sellerAmount, fecha: new Date(), registrado_por: String(res.locals.auth?.id || "sistema") }] : [],
+        metodo_pago: !reverse && sellerAmount > 0 ? "efectivo" : "",
         deuda_comprador: buyerAmount, saldo_cobrar: buyerAmount, estado_pedido: SEND_TO_BRANCH_STATUS, delivered: false, is_external: true,
         sucursal: reverse ? route.destino_sucursal : route.origen_sucursal,
         origen_sucursal: reverse ? undefined : route.origen_sucursal,
