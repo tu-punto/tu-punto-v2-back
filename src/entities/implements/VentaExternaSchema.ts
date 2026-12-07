@@ -14,6 +14,7 @@ const VentaExternaSchema = new Schema({
         index: true,
     },
     creado_por_paqueteria: { type: Boolean, default: false },
+    importacion_huella: { type: String, select: false },
     liquidacion_revision: { type: Number, default: 0 },
     cobros_paqueteria: [{
         _id: false,
@@ -23,8 +24,16 @@ const VentaExternaSchema = new Schema({
         monto: { type: Number, min: 0.01, required: true },
         fecha: { type: Date, required: true },
         registrado_por: { type: String, required: true },
+        concepto: { type: String, enum: ['multa_posterior'], required: false },
     }],
     liquidacion_paqueteria: {
+        pagada: { type: Boolean, default: false },
+        fecha: { type: Date },
+        usuario: { type: String },
+        saldo: { type: Number },
+    },
+    ajuste_multa: {
+        monto: { type: Number, min: 0 },
         pagada: { type: Boolean, default: false },
         fecha: { type: Date },
         usuario: { type: String },

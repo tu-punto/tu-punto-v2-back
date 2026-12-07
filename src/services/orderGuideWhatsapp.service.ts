@@ -416,11 +416,14 @@ const sendForRows = async (
   rows: any[],
   options: { includeSeller?: boolean; includeBuyer?: boolean; buyerMode?: "auto" | "force"; sellerRows?: any[] } = {}
 ) => {
+  // Courier destinations never receive guide or pickup messages, including
+  // grouped and manual sends. Keep this guard at the shared dispatch point.
+  rows = rows.filter((row) => !row?.destino_paqueteria);
   const includeSeller = options.includeSeller !== false;
   const includeBuyer = options.includeBuyer !== false;
   const buyerMode = options.buyerMode || "auto";
   const sellerRows = includeSeller
-    ? (Array.isArray(options.sellerRows) ? options.sellerRows : rows).filter(Boolean)
+    ? (Array.isArray(options.sellerRows) ? options.sellerRows : rows).filter((row) => row && !row.destino_paqueteria)
     : [];
   logGuideWhatsapp("guide-whatsapp", "sendForRows:start", {
     rowsCount: rows.length,
@@ -553,6 +556,7 @@ const resolveExternalGuideWhatsappRows = async (params: {
   if (!row) {
     throw new Error("Pedido externo no encontrado");
   }
+  if ((row as any).destino_paqueteria) throw new Error("No se envían mensajes para pedidos con destino a paquetería");
 
   if (params.target === "buyer") {
     return { row, rows: [row as IVentaExterna] };
@@ -565,7 +569,7 @@ const resolveExternalGuideWhatsappRows = async (params: {
 
   const { from, to } = buildDayRange((row as any)?.fecha_pedido);
    const rowsByDay = await ExternalSaleRepository.getExternalSalesByDateRange(from, to);
-   const rows = (rowsByDay || []).filter((candidate: any) => sameExternalSellerIdentity(candidate, row));
+   const rows = (rowsByDay || []).filter((candidate: any) => !candidate?.destino_paqueteria && sameExternalSellerIdentity(candidate, row));
    return { row, rows: rows.length ? rows : [row as IVentaExterna] };
 };
 
@@ -699,8 +703,8 @@ const sendSimplePackageGuideMessages = async (params: {
 
 const sendPickupReadyMessage = async (row: any) => {
   return sendForRows([row], {
-    includeSeller: isSameBranchDelivery(row),
-    sellerRows: isSameBranchDelivery(row) ? [row] : [],
+    includeSeller: !row?.origen_paqueteria && isSameBranchDelivery(row),
+    sellerRows: !row?.origen_paqueteria && isSameBranchDelivery(row) ? [row] : [],
     buyerMode: "force",
   });
 };

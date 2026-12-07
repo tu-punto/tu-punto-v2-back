@@ -16,7 +16,7 @@ const normalizePayload = (input: any) => ({
   activo: input?.activo !== false,
   tipo: input?.tipo === "externa" ? "externa" : "operativa",
   codigo_guia: !dataHasGuide(input) ? undefined : Math.floor(cleanNumber(input?.codigo_guia)),
-  slug: input?.tipo === "externa" ? String(input?.slug || "").trim().toLowerCase().replace(/[^a-z0-9-]/g, "-") : undefined,
+  slug: String(input?.slug || "").trim().toLowerCase().replace(/[^a-z0-9-]/g, "-") || undefined,
   formato_guia: ["libre", "tupunto", "personalizado"].includes(String(input?.formato_guia)) ? input.formato_guia : "libre",
   prefijo_guia: String(input?.prefijo_guia || "").trim(),
   logo_url: String(input?.logo_url || "").trim(),
@@ -51,7 +51,7 @@ export const listPaqueterias = async (_req: Request, res: Response) => {
 
 export const getPublicPaqueteriaBySlug = async (req: Request, res: Response) => {
   const slug = String(req.params.slug || "").trim().toLowerCase();
-  const data = await PaqueteriaModel.findOne({ slug, tipo: "externa", activo: true }).select("nombre slug logo_url color_primario color_secundario").lean();
+  const data = await PaqueteriaModel.findOne({ slug, activo: true }).select("nombre slug tipo logo_url color_primario color_secundario").lean();
   if (!data) return res.status(404).json({ success: false, msg: "Paquetería no encontrada" });
   return res.json({ success: true, data });
 };

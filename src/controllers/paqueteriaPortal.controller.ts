@@ -1,6 +1,7 @@
 import { Request, Response } from "express";
 import moment from "moment-timezone";
 import { Types } from "mongoose";
+import { createHash } from "crypto";
 import { VentaExternaModel } from "../entities/implements/VentaExternaSchema";
 import { PaqueteriaModel } from "../entities/implements/PaqueteriaSchema";
 import { OrderGuideService } from "../services/orderGuide.service";
@@ -61,6 +62,11 @@ export const createMyCourierOrders = async (req: Request, res: Response) => {
     const created: any[] = [];
     for (let index = 0; index < packages.length; index += 1) {
       const input = packages[index] || {};
+      const importToken = String(input.importacion_token || "");
+      const importRow = Number(input.importacion_fila);
+      const importCount = Number(input.importacion_total);
+      const isImport = importToken.length > 0;
+      if (isImport && (!/^[0-9a-f]{64}$/.test(importToken) || !Number.isInteger(importRow) || importRow < 1 || !Number.isInteger(importCount) || importCount < 1 || importCount > 500 || packages.length !== 1)) throw new Error("Referencia de importación inválida");
       const buyer = String(input.comprador || "").trim();
       const phone = String(input.telefono_comprador || "").trim();
       const description = String(input.descripcion_paquete || "").trim();
@@ -72,12 +78,24 @@ export const createMyCourierOrders = async (req: Request, res: Response) => {
       const reverse = route.origen_tipo === "paqueteria";
       const paid = normalizePayment(input.esta_pagado);
       const packageSize = input.package_size === "grande" ? "grande" : "estandar";
-      const routePricing = await PackageEscalationConfigService.getDeliveryPricing({ routeId: String(route._id), packageCount: packages.length, packageSize, deliverySpaces: 1, escalationSpaces: packages.length, fallbackRoutePrice: Number(route.precio || 0) });
+      const importId = isImport ? new Types.ObjectId(createHash("sha256").update(`${courier._id}:${importToken}:${importRow}`).digest("hex").slice(0, 24)) : undefined;
+      const importFingerprint = isImport ? createHash("sha256").update(JSON.stringify([routeId, buyer, phone, description, paid, packageSize, Number(input.monto_paga_vendedor || 0), input.vendedor_pagado === true, importCount])).digest("hex") : undefined;
+      if (importId) {
+        const existing: any = await VentaExternaModel.findById(importId).select("+importacion_huella").lean();
+        if (existing) {
+          if (String(existing.paqueteria) !== String(courier._id) || existing.importacion_huella !== importFingerprint) throw new Error("La referencia de importación ya se usó con otros datos");
+          created.push(existing); continue;
+        }
+      }
+      // Do not trust a client-supplied total as proof of actual package count.
+      const packageCount = packages.length;
+      const routePricing = await PackageEscalationConfigService.getDeliveryPricing({ routeId: String(route._id), packageCount, packageSize, deliverySpaces: 1, escalationSpaces: packageCount, fallbackRoutePrice: Number(route.precio || 0) });
       const fixed = money(packageSize === "grande" ? courier.tarifa_grande ?? courier.tarifa_fija : courier.tarifa_pequena ?? courier.tarifa_fija);
       const sellerAmount = paid === "si" ? fixed : paid === "mixto" ? money(input.monto_paga_vendedor) : 0;
       if (paid === "mixto" && (sellerAmount <= 0 || sellerAmount >= fixed)) throw new Error("El pago mixto debe dividir la tarifa");
       const buyerAmount = money(fixed - sellerAmount);
       const row: any = new VentaExternaModel({
+        ...(importId ? { _id: importId, importacion_huella: importFingerprint } : {}),
         paqueteria: courier._id, creado_por_paqueteria: true, paqueteria_codigo_guia: courier.codigo_guia,
         paqueteria_pricing_snapshot: { fixed_price: fixed, fine_every_days: courier.multa_cada_dias, fine_amount: courier.monto_multa, monto_para_tupunto: courier.monto_para_tupunto, paga_delivery: courier.paga_delivery, ruta_id: route._id, tarifa_ruta: routePricing.total },
         carnet_vendedor: `PAQ-${courier.codigo_guia}`, vendedor: courier.nombre, telefono_vendedor: "",
@@ -95,7 +113,13 @@ export const createMyCourierOrders = async (req: Request, res: Response) => {
         lugar_entrega: reverse ? "Sucursal Tu Punto" : courier.nombre,
       });
       await OrderGuideService.assignOrderGuide(row);
-      await row.save(); created.push(row.toObject());
+      try { await row.save(); created.push(row.toObject()); }
+      catch (error: any) {
+        if (!importId || error?.code !== 11000) throw error;
+        const existing: any = await VentaExternaModel.findById(importId).select("+importacion_huella").lean();
+        if (!existing || String(existing.paqueteria) !== String(courier._id) || existing.importacion_huella !== importFingerprint) throw error;
+        created.push(existing);
+      }
     }
     return res.status(201).json({ success: true, data: created.map(present) });
   } catch (error: any) { return res.status(400).json({ success: false, msg: error?.message || "No se pudo registrar el paquete" }); }
@@ -139,4 +163,20 @@ export const receiveMyCourierOrder = async (req: Request, res: Response) => {
   ).lean();
   if (!row) return res.status(404).json({ success: false, msg: "Pedido no disponible para recibir" });
   return res.json({ success: true, data: present(row) });
+};
+
+export const deliverMyCourierOrder = async (req: Request, res: Response) => {
+  const courier = await getCourier(res);
+  if (!courier) return res.status(403).json({ success: false, msg: "Paquetería no habilitada" });
+  const row: any = await VentaExternaModel.findOne({ _id: req.params.id, paqueteria: courier._id, destino_paqueteria: courier._id, estado_pedido: READY_FOR_PICKUP_STATUS, anulado: { $ne: true } }).lean();
+  if (!row) return res.status(404).json({ success: false, msg: "Pedido no disponible para entregar" });
+  const fine = calculateFine(row);
+  const revision = row.liquidacion_revision == null ? { $in: [null, 0] } : row.liquidacion_revision;
+  const updated = await VentaExternaModel.findOneAndUpdate(
+    { _id: row._id, paqueteria: courier._id, destino_paqueteria: courier._id, estado_pedido: READY_FOR_PICKUP_STATUS, anulado: { $ne: true }, liquidacion_revision: revision },
+    { $set: { estado_pedido: "Entregado", delivered: true, hora_entrega_real: new Date(), late_pickup_fee: fine, monto_paga_comprador: money(Number(row.monto_paga_comprador || 0) + fine), deuda_comprador: money(Number(row.deuda_comprador || 0) + fine), saldo_cobrar: money(Number(row.saldo_cobrar || 0) + fine), ...(fine > 0 && row.liquidacion_paqueteria?.pagada ? { ajuste_multa: { monto: fine, pagada: false } } : {}) }, $inc: { liquidacion_revision: 1 } },
+    { new: true }
+  ).lean();
+  if (!updated) return res.status(409).json({ success: false, msg: "El pedido cambió; actualiza la pantalla" });
+  return res.json({ success: true, data: present(updated) });
 };

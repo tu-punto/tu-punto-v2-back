@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { annulMyCourierOrder, createMyCourierOrders, listMyCourierOrders, listMyCourierRoutes, updateMyCourierOrder, updateMyCourierPrices, sendMyCourierOrder, receiveMyCourierOrder } from "../controllers/paqueteriaPortal.controller";
+import { annulMyCourierOrder, createMyCourierOrders, listMyCourierOrders, listMyCourierRoutes, updateMyCourierOrder, updateMyCourierPrices, sendMyCourierOrder, receiveMyCourierOrder, deliverMyCourierOrder } from "../controllers/paqueteriaPortal.controller";
 import { requireAuth, requireRole } from "../middlewares/auth.middleware";
 import { recordCourierCollection } from "../controllers/paqueteriaLiquidacion.controller";
 const router = Router();
@@ -12,6 +12,7 @@ router.put("/orders/:id", updateMyCourierOrder);
 router.post("/orders/:id/annul", annulMyCourierOrder);
 router.post("/orders/:id/send", sendMyCourierOrder);
 router.post("/orders/:id/receive", receiveMyCourierOrder);
+router.post("/orders/:id/deliver", deliverMyCourierOrder);
 router.post("/orders/:orderId/cobros", (req, res) => {
   (req.params as Record<string, string>).id = String(res.locals.auth?.paqueteriaId || "");
   req.body = { ...req.body, receptor: "paqueteria" };

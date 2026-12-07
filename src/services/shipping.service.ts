@@ -21,6 +21,7 @@ import { ExternalSaleRepository } from "../repositories/external.repository";
 import { ExternalSaleService } from "./external.service";
 import { OrderGuideService } from "./orderGuide.service";
 import { OrderGuideWhatsappService } from "./orderGuideWhatsapp.service";
+import { getCourierReceivedByTuPunto, getVerifiedCourierBuyerPayment } from "../utils/courierCollections";
 import { addLatePickupFeeToPayment, calculateLatePickupFee, resolveBranchPickupFeeStart } from "../utils/latePickupFee";
 import { resolveBranchTransferInitialStatus } from "../utils/branchTransferStatus";
 import { CatalogOrderIntegrationService } from "./catalogOrderIntegration.service";
@@ -418,6 +419,8 @@ const getExternalBuyerChargeAmount = (sale: any): number =>
   );
 
 const getExternalDeliveredPaymentTotals = (sale: any) => {
+  const verifiedCourierPayment = getVerifiedCourierBuyerPayment(sale);
+  if (verifiedCourierPayment) return verifiedCourierPayment;
   const buyerAmount = getExternalBuyerChargeAmount(sale);
   const subtotalQr = roundCurrency(Number(sale?.subtotal_qr || 0));
   const subtotalEfectivo = roundCurrency(Number(sale?.subtotal_efectivo || 0));
@@ -447,7 +450,8 @@ const getExternalSellerPaymentTotals = (sale: any) => {
     };
   }
 
-  const amount = roundCurrency(Number(sale?.monto_paga_vendedor || sale?.amortizacion_vendedor || 0));
+  const recordedCourierAmount = getCourierReceivedByTuPunto(sale, "vendedor");
+  const amount = recordedCourierAmount === null ? roundCurrency(Number(sale?.monto_paga_vendedor || sale?.amortizacion_vendedor || 0)) : recordedCourierAmount;
   const method = String(sale?.metodo_pago || "").trim().toLowerCase();
 
   if (amount <= 0 || !method) {
@@ -2324,6 +2328,9 @@ const getDailySalesHistory = async (
         monto_total: sellerPaymentTotals.montoTotal,
         subtotal_efectivo: sellerPaymentTotals.subtotalEfectivo,
         subtotal_qr: sellerPaymentTotals.subtotalQr,
+        // Seller payments for courier orders are already recorded as service
+        // income; keep the history row but avoid adding it twice to the close.
+        exclude_from_box_close: Boolean(sale?.paqueteria),
         esta_pagado: sale.esta_pagado,
         is_external: true,
         productos_busqueda: productosBusqueda,

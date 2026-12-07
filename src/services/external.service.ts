@@ -1033,14 +1033,14 @@ const updateExternalSaleByID = async (id: string, externalSale: any, options?: {
     throw new Error("Debe seleccionar si el pago del vendedor sera efectivo o QR");
   }
   const deliveryPayment =
-    serviceOrigin === "external" || serviceOrigin === "simple_package"
+    !existing.destino_paqueteria && (serviceOrigin === "external" || serviceOrigin === "simple_package")
       ? resolveExternalDeliveryPayment({
           delivered,
-          buyerAmount: finalBuyerDebtAmount,
+          buyerAmount: existing.paqueteria && (existing as any).liquidacion_paqueteria?.pagada ? latePickupFeeToApply : finalBuyerDebtAmount,
           paymentType: externalSale.tipo_de_pago ?? existing.tipo_de_pago,
           subtotalQr: externalSale.subtotal_qr ?? existing.subtotal_qr,
           subtotalEfectivo:
-            latePickupFeeToApply > 0
+            latePickupFeeToApply > 0 && !(existing.paqueteria && (existing as any).liquidacion_paqueteria?.pagada)
               ? roundCurrency(toNumber(externalSale.subtotal_efectivo ?? existing.subtotal_efectivo, 0) + latePickupFeeToApply)
               : externalSale.subtotal_efectivo ?? existing.subtotal_efectivo,
         })
@@ -1080,6 +1080,15 @@ const updateExternalSaleByID = async (id: string, externalSale: any, options?: {
           : 14 }
       : {}),
   };
+
+  if (existing.paqueteria && (existing as any).liquidacion_paqueteria?.pagada === true && delivered && !existingDelivered && latePickupFeeToApply > 0) {
+    updatePayload.ajuste_multa = { monto: latePickupFeeToApply, pagada: false };
+    if (!existing.destino_paqueteria && deliveryPayment.tipoDePago) {
+      const collections: any[] = Array.isArray((existing as any).cobros_paqueteria) ? (existing as any).cobros_paqueteria.map((entry: any) => typeof entry.toObject === "function" ? entry.toObject() : entry) : [];
+      collections.push({ clave: new Types.ObjectId().toHexString(), receptor: "tupunto", pagador: "comprador", monto: latePickupFeeToApply, fecha: new Date(), registrado_por: String(options?.actorId || "sistema"), concepto: "multa_posterior" });
+      updatePayload.cobros_paqueteria = collections;
+    }
+  }
 
   if (existing.paqueteria && delivered && !existingDelivered && (existing as any).liquidacion_paqueteria?.pagada !== true) {
     const collections: any[] = Array.isArray((existing as any).cobros_paqueteria) ? (existing as any).cobros_paqueteria.map((entry: any) => typeof entry.toObject === "function" ? entry.toObject() : entry) : [];
@@ -1165,7 +1174,7 @@ const updateExternalSaleByID = async (id: string, externalSale: any, options?: {
   const updated = await ExternalSaleRepository.updateExternalSaleByID(id, updatePayload, existing.paqueteria ? (existing as any).liquidacion_revision ?? null : undefined);
   if (!updated && existing.paqueteria) throw new Error("El pedido cambió; actualiza la pantalla e inténtalo nuevamente");
 
-  if (updated && !existing.paqueteria && status === READY_FOR_PICKUP_STATUS && status !== existing.estado_pedido && !existing.public_tracking_ready_for_pickup_whatsapp_sent_at) {
+  if (updated && !existing.destino_paqueteria && status === READY_FOR_PICKUP_STATUS && status !== existing.estado_pedido && !existing.public_tracking_ready_for_pickup_whatsapp_sent_at) {
     try {
       await OrderGuideWhatsappService.sendPickupReadyMessage(updated);
       await ExternalSaleRepository.updateExternalSaleByID(id, {
