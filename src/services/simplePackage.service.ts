@@ -692,6 +692,7 @@ const getSimplePackageBranchPrices = async (originBranchId?: string) => {
 
 const upsertSimplePackageBranchPrice = async (params: {
   originBranchId: string;
+  originType?: string;
   destinationId: string;
   destinationType?: string;
   precio: number;
@@ -699,12 +700,14 @@ const upsertSimplePackageBranchPrice = async (params: {
   const originBranchId = toTrimmed(params.originBranchId);
   const destinationId = toTrimmed(params.destinationId);
   const destinationType = toTrimmed(params.destinationType).toLowerCase() === "paqueteria" ? "paqueteria" : "sucursal";
+  const originType = toTrimmed(params.originType).toLowerCase() === "paqueteria" ? "paqueteria" : "sucursal";
   if (!Types.ObjectId.isValid(originBranchId) || !Types.ObjectId.isValid(destinationId)) {
     throw new Error("Debe seleccionar una sucursal de origen y un destino validos");
   }
 
-  const origin = await SucursalModel.exists({ _id: originBranchId });
-  if (!origin) throw new Error("La sucursal de origen no existe");
+  if (originType === "paqueteria" && destinationType === "paqueteria") throw new Error("La ruta debe incluir una sucursal de Tu Punto");
+  const origin = originType === "paqueteria" ? await PaqueteriaModel.exists({ _id: originBranchId, activo: { $ne: false }, tipo: { $ne: "externa" } }) : await SucursalModel.exists({ _id: originBranchId });
+  if (!origin) throw new Error("El origen no existe o no está activo");
 
   if (destinationType === "paqueteria") {
     const courier = await PaqueteriaModel.exists({ _id: destinationId, activo: { $ne: false }, tipo: { $ne: "externa" } });
@@ -722,12 +725,13 @@ const upsertSimplePackageBranchPrice = async (params: {
     originBranchId,
     destinationId,
     precio,
-    destinationType
+    destinationType,
+    originType
   );
 
-  if (destinationType === "paqueteria" && route?._id) {
+  if ((destinationType === "paqueteria" || originType === "paqueteria") && route?._id) {
     await PaqueteriaModel.updateOne(
-      { _id: destinationId },
+      { _id: destinationType === "paqueteria" ? destinationId : originBranchId },
       { $addToSet: { rutas_habilitadas: route._id } }
     );
   }

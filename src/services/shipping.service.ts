@@ -662,10 +662,10 @@ const resolveInternalDestinationBranchId = (row: any) =>
   normalizeTextValue(row?.sucursal?._id || row?.sucursal || row?.destino_sucursal?._id || row?.destino_sucursal);
 
 const resolveExternalOriginBranchId = (row: any) =>
-  normalizeTextValue(row?.origen_sucursal?._id || row?.origen_sucursal || row?.sucursal?._id || row?.sucursal);
+  normalizeTextValue(row?.origen_paqueteria?._id || row?.origen_paqueteria || row?.origen_sucursal?._id || row?.origen_sucursal || row?.sucursal?._id || row?.sucursal);
 
 const resolveExternalDestinationBranchId = (row: any) =>
-  normalizeTextValue(row?.destino_sucursal?._id || row?.destino_sucursal || row?.sucursal?._id || row?.sucursal);
+  normalizeTextValue(row?.destino_paqueteria?._id || row?.destino_paqueteria || row?.destino_sucursal?._id || row?.destino_sucursal || row?.sucursal?._id || row?.sucursal);
 
 const isSimplePackageLike = (row: any) =>
   Boolean(row?.simple_package_order || row?.simple_package_source_id || normalizeTextLower(row?.service_origin) === "simple_package");
@@ -780,7 +780,9 @@ const mapExternalRowToShippingShape = (externalSale: any) => {
   const pagaComprador = Number(externalSale?.monto_paga_comprador ?? 0);
   const fechaBase = externalSale?.fecha_pedido || new Date().toISOString();
   const sucursalOrigen =
-    typeof externalSale?.origen_sucursal === "object"
+    externalSale?.origen_paqueteria && typeof externalSale.origen_paqueteria === "object"
+      ? externalSale.origen_paqueteria
+      : typeof externalSale?.origen_sucursal === "object"
       ? externalSale.origen_sucursal
       : typeof externalSale?.sucursal === "object"
       ? externalSale.sucursal
@@ -1037,7 +1039,7 @@ const getShippingDashboardList = async (params: ShippingDashboardParams) => {
       .sort({ hora_entrega_acordada: -1, _id: -1 })
       .lean(),
     VentaExternaModel.find(externalFilter)
-      .select("_id estado_pedido anulado fecha_pedido hora_entrega_real origen_sucursal destino_sucursal sucursal service_origin lugar_entrega")
+      .select("_id estado_pedido anulado fecha_pedido hora_entrega_real origen_sucursal origen_paqueteria destino_sucursal destino_paqueteria sucursal service_origin lugar_entrega")
       .sort({ fecha_pedido: -1, _id: -1 })
       .lean(),
     params.includeGlobalVendorIds ? getGlobalShippingVendorIds() : Promise.resolve([]),
@@ -1103,6 +1105,7 @@ const getShippingDashboardList = async (params: ShippingDashboardParams) => {
       ? VentaExternaModel.find({ _id: { $in: pageExternalIds.map((id) => new Types.ObjectId(id)) } })
           .populate({ path: "sucursal", select: "_id nombre" })
           .populate({ path: "origen_sucursal", select: "_id nombre" })
+          .populate({ path: "origen_paqueteria", select: "_id nombre" })
           .populate({ path: "destino_sucursal", select: "_id nombre" })
           .lean()
       : Promise.resolve([]),

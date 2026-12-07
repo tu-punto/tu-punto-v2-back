@@ -23,6 +23,10 @@ const normalizePayload = (input: any) => ({
   color_primario: String(input?.color_primario || "").trim(),
   color_secundario: String(input?.color_secundario || "").trim(),
   tarifa_fija: input?.tarifa_fija === undefined ? undefined : cleanNumber(input?.tarifa_fija),
+  tarifa_pequena: input?.tarifa_pequena === undefined ? undefined : cleanNumber(input?.tarifa_pequena),
+  tarifa_grande: input?.tarifa_grande === undefined ? undefined : cleanNumber(input?.tarifa_grande),
+  monto_para_tupunto: input?.monto_para_tupunto === undefined ? undefined : cleanNumber(input?.monto_para_tupunto),
+  paga_delivery: input?.paga_delivery === "paqueteria" ? "paqueteria" : "tupunto",
   multa_cada_dias: input?.multa_cada_dias === undefined ? undefined : Math.floor(cleanNumber(input?.multa_cada_dias)),
   monto_multa: input?.monto_multa === undefined ? undefined : cleanNumber(input?.monto_multa),
   rutas_habilitadas: (Array.isArray(input?.rutas_habilitadas) ? input.rutas_habilitadas : [])
@@ -36,6 +40,7 @@ const validate = (data: ReturnType<typeof normalizePayload>) => {
   if (data.tipo === "externa") { if (!data.slug) throw new Error("El slug es obligatorio para una paquetería externa"); if (data.formato_guia === "personalizado" && !data.prefijo_guia) throw new Error("El prefijo es obligatorio"); return; }
   if (!data.codigo_guia || data.codigo_guia < 2) throw new Error("El codigo de guia debe ser 2 o mayor");
   if ((data.tarifa_fija || 0) < 0 || (data.monto_multa || 0) < 0) throw new Error("Los montos no pueden ser negativos");
+  if ((data.tarifa_pequena ?? 0) < 0 || (data.tarifa_grande ?? 0) < 0 || (data.monto_para_tupunto ?? 0) < 0) throw new Error("Los montos no pueden ser negativos");
   if (!data.multa_cada_dias || data.multa_cada_dias < 1) throw new Error("La multa debe tener un intervalo de al menos un dia");
 };
 

@@ -336,18 +336,21 @@ const deleteExternalSaleByID = async (externalSaleID: string) => {
         _id: new Types.ObjectId(externalSaleID),
         ...EXTERNAL_SERVICE_FILTER,
         ...ACTIVE_EXTERNAL_FILTER,
+        "cobros_paqueteria.0": { $exists: false },
+        "liquidacion_paqueteria.pagada": { $ne: true },
     });
 }
 
-const updateExternalSaleByID = async (id: string, externalSale: IVentaExterna): Promise<IVentaExternaDocument | null> => {
+const updateExternalSaleByID = async (id: string, externalSale: IVentaExterna, expectedRevision?: number | null): Promise<IVentaExternaDocument | null> => {
     if (!Types.ObjectId.isValid(id)) return null;
     return await VentaExternaModel.findOneAndUpdate(
         {
             _id: new Types.ObjectId(id),
             ...EXTERNAL_SERVICE_FILTER,
             ...ACTIVE_EXTERNAL_FILTER,
+            ...(expectedRevision !== undefined ? { liquidacion_revision: expectedRevision == null ? { $in: [null, 0] } : expectedRevision } : {}),
         },
-        externalSale,
+        expectedRevision !== undefined ? { $set: externalSale, $inc: { liquidacion_revision: 1 } } : externalSale,
         { new: true }
     )
         .populate('sucursal')
@@ -362,6 +365,8 @@ const annulExternalSaleByID = async (id: string, payload: Partial<IVentaExterna>
             _id: new Types.ObjectId(id),
             ...EXTERNAL_SERVICE_FILTER,
             ...ACTIVE_EXTERNAL_FILTER,
+            "cobros_paqueteria.0": { $exists: false },
+            "liquidacion_paqueteria.pagada": { $ne: true },
         },
         { $set: payload },
         { new: true }

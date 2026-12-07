@@ -10,8 +10,9 @@ const listBranchPrices = async (originBranchId?: string) => {
   return await SimplePackageBranchPriceModel.find(match)
     .sort({ origen_sucursal: 1, destino_sucursal: 1 })
     .populate({ path: "origen_sucursal", select: "_id nombre" })
+    .populate({ path: "origen_paqueteria", select: "_id nombre activo tipo" })
     .populate({ path: "destino_sucursal", select: "_id nombre" })
-    .populate({ path: "destino_paqueteria", select: "_id nombre activo tipo tarifa_fija" })
+    .populate({ path: "destino_paqueteria", select: "_id nombre activo tipo tarifa_fija tarifa_pequena tarifa_grande" })
     .lean();
 };
 
@@ -23,7 +24,7 @@ const findPriceByRoute = async (originBranchId: string, destinationBranchId: str
   return await SimplePackageBranchPriceModel.findOne({
     origen_sucursal: new Types.ObjectId(originBranchId),
     destino_sucursal: new Types.ObjectId(destinationBranchId),
-    destino_tipo: { $ne: "paqueteria" },
+    destino_tipo: { $ne: "paqueteria" }, origen_tipo: { $ne: "paqueteria" },
   })
     .populate({ path: "origen_sucursal", select: "_id nombre" })
     .populate({ path: "destino_sucursal", select: "_id nombre" })
@@ -34,7 +35,8 @@ const upsertBranchPrice = async (
   originBranchId: string,
   destinationId: string,
   precio: number,
-  destinationType: "sucursal" | "paqueteria" = "sucursal"
+  destinationType: "sucursal" | "paqueteria" = "sucursal",
+  originType: "sucursal" | "paqueteria" = "sucursal"
 ) => {
   const destinationObjectId = new Types.ObjectId(destinationId);
   return await SimplePackageBranchPriceModel.findOneAndUpdate(
@@ -47,6 +49,8 @@ const upsertBranchPrice = async (
     },
     {
       origen_sucursal: new Types.ObjectId(originBranchId),
+      origen_tipo: originType,
+      origen_paqueteria: originType === "paqueteria" ? new Types.ObjectId(originBranchId) : undefined,
       destino_sucursal: destinationObjectId,
       destino_tipo: destinationType,
       destino_paqueteria: destinationType === "paqueteria" ? destinationObjectId : undefined,
@@ -59,6 +63,7 @@ const upsertBranchPrice = async (
     }
   )
     .populate({ path: "origen_sucursal", select: "_id nombre" })
+    .populate({ path: "origen_paqueteria", select: "_id nombre activo tipo" })
     .populate({ path: "destino_sucursal", select: "_id nombre" })
     .populate({ path: "destino_paqueteria", select: "_id nombre activo" });
 };

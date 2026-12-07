@@ -10,8 +10,9 @@ export interface IVentaExterna {
 
     id_vendedor?: Types.ObjectId;
     paqueteria?: Types.ObjectId;
+    cobros_paqueteria?: Array<{ clave: string; receptor: "tupunto" | "paqueteria"; pagador: "vendedor" | "comprador"; monto: number; fecha: Date; registrado_por: string }>;
     paqueteria_codigo_guia?: number;
-    paqueteria_pricing_snapshot?: { fixed_price: number; fine_every_days: number; fine_amount: number };
+    paqueteria_pricing_snapshot?: { fixed_price: number; fine_every_days: number; fine_amount: number; monto_para_tupunto?: number; paga_delivery?: "tupunto" | "paqueteria"; ruta_id?: Types.ObjectId; tarifa_ruta?: number };
     carnet_vendedor: string;
     vendedor: string;
     telefono_vendedor?: string;

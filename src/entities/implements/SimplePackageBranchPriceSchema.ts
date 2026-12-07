@@ -7,6 +7,8 @@ const SimplePackageBranchPriceSchema = new Schema(
       ref: "Sucursal",
       required: true,
     },
+    origen_tipo: { type: String, enum: ["sucursal", "paqueteria"], default: "sucursal" },
+    origen_paqueteria: { type: Types.ObjectId, ref: "Paqueteria" },
     destino_sucursal: {
       type: Types.ObjectId,
       ref: "Sucursal",

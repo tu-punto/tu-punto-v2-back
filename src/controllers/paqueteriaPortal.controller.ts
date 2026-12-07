@@ -5,7 +5,8 @@ import { VentaExternaModel } from "../entities/implements/VentaExternaSchema";
 import { PaqueteriaModel } from "../entities/implements/PaqueteriaSchema";
 import { OrderGuideService } from "../services/orderGuide.service";
 import { SimplePackageBranchPriceModel } from "../entities/implements/SimplePackageBranchPriceSchema";
-import { SEND_TO_BRANCH_STATUS, IN_TRANSIT_STATUS } from "../utils/branchTransferStatus";
+import { PackageEscalationConfigService } from "../services/packageEscalationConfig.service";
+import { SEND_TO_BRANCH_STATUS, IN_TRANSIT_STATUS, READY_FOR_PICKUP_STATUS } from "../utils/branchTransferStatus";
 
 const tz = "America/La_Paz";
 const money = (value: unknown) => +Math.max(0, Number(value || 0)).toFixed(2);
@@ -18,9 +19,18 @@ const editableStatuses = ["En Espera", SEND_TO_BRANCH_STATUS, IN_TRANSIT_STATUS]
 export const listMyCourierRoutes = async (_req: Request, res: Response) => {
   const courier = await getCourier(res);
   if (!courier) return res.status(403).json({ success: false, msg: "Paquetería no habilitada" });
-  const routes = await SimplePackageBranchPriceModel.find({ destino_tipo: "paqueteria", destino_paqueteria: courier._id })
-    .populate({ path: "origen_sucursal", select: "_id nombre" }).lean();
-  return res.json({ success: true, data: routes.filter((route: any) => route.origen_sucursal) });
+  const routes = await SimplePackageBranchPriceModel.find({ $or: [{ destino_tipo: "paqueteria", destino_paqueteria: courier._id }, { origen_tipo: "paqueteria", origen_paqueteria: courier._id }] })
+    .populate({ path: "origen_sucursal", select: "_id nombre" }).populate({ path: "destino_sucursal", select: "_id nombre" }).lean();
+  return res.json({ success: true, data: routes.filter((route: any) => route.origen_tipo === "paqueteria" ? route.destino_sucursal : route.origen_sucursal) });
+};
+export const updateMyCourierPrices = async (req: Request, res: Response) => {
+  const courier = await getCourier(res);
+  if (!courier) return res.status(403).json({ success: false, msg: "Paquetería no habilitada" });
+  const small = Number(req.body?.tarifa_pequena);
+  const large = Number(req.body?.tarifa_grande);
+  if (req.body?.tarifa_pequena === null || req.body?.tarifa_grande === null || req.body?.tarifa_pequena === "" || req.body?.tarifa_grande === "" || !Number.isFinite(small) || !Number.isFinite(large) || small < 0 || large < 0 || Math.abs(small * 100 - Math.round(small * 100)) > 0.000001 || Math.abs(large * 100 - Math.round(large * 100)) > 0.000001) return res.status(400).json({ success: false, msg: "Ingresa tarifas válidas con máximo dos decimales" });
+  const data = await PaqueteriaModel.findByIdAndUpdate(courier._id, { tarifa_pequena: small, tarifa_grande: large }, { new: true, runValidators: true });
+  return res.json({ success: true, data });
 };
 const calculateFine = (row: any, now = new Date()) => {
   const snapshot = row?.paqueteria_pricing_snapshot;
@@ -55,25 +65,34 @@ export const createMyCourierOrders = async (req: Request, res: Response) => {
       const phone = String(input.telefono_comprador || "").trim();
       const description = String(input.descripcion_paquete || "").trim();
       if ((!buyer && !phone) || !description) throw new Error("Cada paquete requiere comprador o celular y descripcion");
-      const originId = String(input.origen_sucursal_id || "").trim();
-      if (!Types.ObjectId.isValid(originId)) throw new Error("Selecciona una ruta habilitada");
-      const route = await SimplePackageBranchPriceModel.exists({ origen_sucursal: originId, destino_tipo: "paqueteria", destino_paqueteria: courier._id });
+      const routeId = String(input.ruta_id || "").trim();
+      if (!Types.ObjectId.isValid(routeId)) throw new Error("Selecciona una ruta habilitada");
+      const route: any = await SimplePackageBranchPriceModel.findOne({ _id: routeId, $or: [{ destino_tipo: "paqueteria", destino_paqueteria: courier._id }, { origen_tipo: "paqueteria", origen_paqueteria: courier._id }] }).lean();
       if (!route) throw new Error("La ruta seleccionada no está habilitada para esta paquetería");
+      const reverse = route.origen_tipo === "paqueteria";
       const paid = normalizePayment(input.esta_pagado);
-      const fixed = money(courier.tarifa_fija);
+      const packageSize = input.package_size === "grande" ? "grande" : "estandar";
+      const routePricing = await PackageEscalationConfigService.getDeliveryPricing({ routeId: String(route._id), packageCount: packages.length, packageSize, deliverySpaces: 1, escalationSpaces: packages.length, fallbackRoutePrice: Number(route.precio || 0) });
+      const fixed = money(packageSize === "grande" ? courier.tarifa_grande ?? courier.tarifa_fija : courier.tarifa_pequena ?? courier.tarifa_fija);
       const sellerAmount = paid === "si" ? fixed : paid === "mixto" ? money(input.monto_paga_vendedor) : 0;
       if (paid === "mixto" && (sellerAmount <= 0 || sellerAmount >= fixed)) throw new Error("El pago mixto debe dividir la tarifa");
       const buyerAmount = money(fixed - sellerAmount);
       const row: any = new VentaExternaModel({
         paqueteria: courier._id, creado_por_paqueteria: true, paqueteria_codigo_guia: courier.codigo_guia,
-        paqueteria_pricing_snapshot: { fixed_price: fixed, fine_every_days: courier.multa_cada_dias, fine_amount: courier.monto_multa },
+        paqueteria_pricing_snapshot: { fixed_price: fixed, fine_every_days: courier.multa_cada_dias, fine_amount: courier.monto_multa, monto_para_tupunto: courier.monto_para_tupunto, paga_delivery: courier.paga_delivery, ruta_id: route._id, tarifa_ruta: routePricing.total },
         carnet_vendedor: `PAQ-${courier.codigo_guia}`, vendedor: courier.nombre, telefono_vendedor: "",
         numero_paquete: index + 1, comprador: buyer, telefono_comprador: phone, descripcion_paquete: description,
-        fecha_pedido: new Date(), service_origin: "external", precio_paquete: fixed, precio_paquete_unitario: fixed,
+        fecha_pedido: new Date(), service_origin: "external", package_size: packageSize, precio_paquete: fixed, precio_paquete_unitario: fixed,
         precio_entre_sucursal: 0, precio_total: fixed, cargo_delivery: 0, costo_delivery: 0,
         esta_pagado: paid, monto_paga_vendedor: sellerAmount, monto_paga_comprador: buyerAmount,
+        cobros_paqueteria: input.vendedor_pagado === true && sellerAmount > 0 ? [{ clave: new Types.ObjectId().toHexString(), receptor: "paqueteria", pagador: "vendedor", monto: sellerAmount, fecha: new Date(), registrado_por: String(res.locals.auth?.id || "sistema") }] : [],
         deuda_comprador: buyerAmount, saldo_cobrar: buyerAmount, estado_pedido: SEND_TO_BRANCH_STATUS, delivered: false, is_external: true,
-        sucursal: originId, origen_sucursal: originId, destino_paqueteria: courier._id, lugar_entrega: courier.nombre,
+        sucursal: reverse ? route.destino_sucursal : route.origen_sucursal,
+        origen_sucursal: reverse ? undefined : route.origen_sucursal,
+        origen_paqueteria: reverse ? courier._id : undefined,
+        destino_sucursal: reverse ? route.destino_sucursal : undefined,
+        destino_paqueteria: reverse ? undefined : courier._id,
+        lugar_entrega: reverse ? "Sucursal Tu Punto" : courier.nombre,
       });
       await OrderGuideService.assignOrderGuide(row);
       await row.save(); created.push(row.toObject());
@@ -92,9 +111,32 @@ export const updateMyCourierOrder = async (req: Request, res: Response) => {
 
 export const annulMyCourierOrder = async (req: Request, res: Response) => {
   const row: any = await VentaExternaModel.findOneAndUpdate(
-    { _id: req.params.id, paqueteria: courierId(res), creado_por_paqueteria: true, estado_pedido: { $in: editableStatuses }, anulado: { $ne: true } },
+    { _id: req.params.id, paqueteria: courierId(res), creado_por_paqueteria: true, estado_pedido: { $in: editableStatuses }, anulado: { $ne: true }, "liquidacion_paqueteria.pagada": { $ne: true }, "cobros_paqueteria.0": { $exists: false } },
     { $set: { anulado: true, anulado_en: new Date(), anulado_por: String(res.locals.auth?.email || "paqueteria"), motivo_anulacion: String(req.body?.reason || "Anulado por paqueteria") } }, { new: true }
   ).lean();
   if (!row) return res.status(404).json({ success: false, msg: "Pedido no anulable" });
+  return res.json({ success: true, data: present(row) });
+};
+
+export const sendMyCourierOrder = async (req: Request, res: Response) => {
+  const courier = await getCourier(res);
+  if (!courier) return res.status(403).json({ success: false, msg: "Paquetería no habilitada" });
+  const row = await VentaExternaModel.findOneAndUpdate(
+    { _id: req.params.id, paqueteria: courier._id, origen_paqueteria: courier._id, estado_pedido: SEND_TO_BRANCH_STATUS, anulado: { $ne: true } },
+    { $set: { estado_pedido: IN_TRANSIT_STATUS } }, { new: true }
+  ).lean();
+  if (!row) return res.status(404).json({ success: false, msg: "Pedido no disponible para enviar" });
+  return res.json({ success: true, data: present(row) });
+};
+
+export const receiveMyCourierOrder = async (req: Request, res: Response) => {
+  const courier = await getCourier(res);
+  if (!courier) return res.status(403).json({ success: false, msg: "Paquetería no habilitada" });
+  const now = new Date();
+  const row = await VentaExternaModel.findOneAndUpdate(
+    { _id: req.params.id, paqueteria: courier._id, destino_paqueteria: courier._id, estado_pedido: IN_TRANSIT_STATUS, anulado: { $ne: true } },
+    { $set: { estado_pedido: READY_FOR_PICKUP_STATUS, pickup_fee_started_at: now, public_tracking_ready_for_pickup_at: now } }, { new: true }
+  ).lean();
+  if (!row) return res.status(404).json({ success: false, msg: "Pedido no disponible para recibir" });
   return res.json({ success: true, data: present(row) });
 };
