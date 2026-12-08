@@ -49,23 +49,26 @@ async function main() {
     await PaqueteriaModel.updateOne({ _id: company }, { tarifa_pequena: 10, tarifa_grande: 15 });
     const fromBranch: any = await SimplePackageBranchPriceModel.create({ origen_sucursal: branch._id, destino_sucursal: branch._id, destino_tipo: "paqueteria", destino_paqueteria: company, precio: 1 });
     const fromCourier: any = await SimplePackageBranchPriceModel.create({ origen_sucursal: branch._id, destino_sucursal: branch._id, origen_tipo: "paqueteria", origen_paqueteria: company, precio: 1 });
-    for (const [route, receiver, paid] of [[fromBranch, "tupunto", "si"], [fromCourier, "paqueteria", "mixto"]] as const) {
+    for (const [route, receiver, paid] of [[fromCourier, "paqueteria", "mixto"]] as const) {
       const creation = response(); (creation.locals.auth as any).paqueteriaId = String(company);
       await createMyCourierOrders({ body: { ruta_id: String(route._id), comprador: "Prueba", descripcion_paquete: "Pago automático", esta_pagado: paid, monto_paga_vendedor: 4 } } as any, creation as any);
       assert.equal(creation.code, 201, JSON.stringify(creation.body));
       const created: any = await VentaExternaModel.findById(creation.body.data[0]._id).lean();
       assert.equal(created.cobros_paqueteria[0].receptor, receiver);
-      assert.equal(created.cobros_paqueteria[0].monto, paid === "si" ? 10 : 4);
-      if (receiver === "tupunto") assert.equal(created.metodo_pago, "efectivo");
+      assert.equal(created.cobros_paqueteria[0].monto, 4);
       assert.equal(creation.body.data[0].costo_delivery, undefined);
       assert.equal(creation.body.data[0].paqueteria_pricing_snapshot.tarifa_ruta, undefined);
       await VentaExternaModel.deleteOne({ _id: created._id });
     }
-    const importRoute: any = await SimplePackageBranchPriceModel.create({ origen_sucursal: new Types.ObjectId(), destino_sucursal: new Types.ObjectId(), destino_tipo: "paqueteria", destino_paqueteria: company, precio: 1 });
+    const denied = response(); (denied.locals.auth as any).paqueteriaId = String(company);
+    await createMyCourierOrders({ body: { ruta_id: String(fromBranch._id), comprador: "Prueba", descripcion_paquete: "No permitido" } } as any, denied as any);
+    assert.equal(denied.code, 400, "La paquetería no puede crear pedidos con origen Tu Punto");
+    const importRoute = fromCourier;
     const importInput = { ruta_id: String(importRoute._id), comprador: "Prueba", descripcion_paquete: "Importado", esta_pagado: "no", importacion_token: "a".repeat(64), importacion_fila: 2, importacion_total: 1 };
     const importResponse = response(); (importResponse.locals.auth as any).paqueteriaId = String(company);
     await createMyCourierOrders({ body: importInput } as any, importResponse as any);
     assert.equal(importResponse.code, 201, "La fila importada se crea");
+    assert.equal(importResponse.body.data[0].lugar_entrega, "Prueba");
     const importRetry = response(); (importRetry.locals.auth as any).paqueteriaId = String(company);
     await createMyCourierOrders({ body: importInput } as any, importRetry as any);
     assert.equal(importRetry.code, 201, "Un reintento conserva el pedido creado");
@@ -74,14 +77,15 @@ async function main() {
     await createMyCourierOrders({ body: { ...importInput, comprador: "Otro" } } as any, importChanged as any);
     assert.equal(importChanged.code, 400, "Una misma referencia no acepta datos diferentes");
     await VentaExternaModel.deleteOne({ _id: importResponse.body.data[0]._id });
-    const delivery: any = await VentaExternaModel.create({ paqueteria: company, destino_paqueteria: company, carnet_vendedor: "TEST", vendedor: "TEST", numero_paquete: 10, descripcion_paquete: "TEST", fecha_pedido: new Date(), precio_paquete: 20, precio_total: 20, monto_paga_vendedor: 0, monto_paga_comprador: 20, deuda_comprador: 20, saldo_cobrar: 20, esta_pagado: "no", estado_pedido: "LISTO PARA RECOGER", delivered: false, pickup_fee_started_at: new Date(Date.now() - 8 * 86400000), paqueteria_pricing_snapshot: { fine_every_days: 7, fine_amount: 2 } });
+    const delivery: any = await VentaExternaModel.create({ paqueteria: company, destino_paqueteria: company, carnet_vendedor: "TEST", vendedor: "TEST", numero_paquete: 10, descripcion_paquete: "TEST", fecha_pedido: new Date(), precio_paquete: 20, precio_total: 20, monto_paga_vendedor: 0, monto_paga_comprador: 20, deuda_comprador: 20, saldo_cobrar: 20, esta_pagado: "no", estado_pedido: "LISTO PARA RECOGER", delivered: false, pickup_fee_started_at: new Date(Date.now() - 8 * 86400000), cobros_paqueteria: [{ clave: "buyer-before-000001", receptor: "paqueteria", pagador: "comprador", monto: 5, fecha: new Date(), registrado_por: "test" }], paqueteria_pricing_snapshot: { fine_every_days: 7, fine_amount: 2 } });
     const deliveryRes = response(); (deliveryRes.locals.auth as any).paqueteriaId = String(company);
     await deliverMyCourierOrder({ params: { id: String(delivery._id) } } as any, deliveryRes as any);
     assert.equal(deliveryRes.code, 200);
     assert.equal(deliveryRes.body.data.estado_pedido, "Entregado");
     assert.equal(deliveryRes.body.data.late_pickup_fee, 2);
     assert.equal(deliveryRes.body.data.monto_paga_comprador, 22);
-    assert.equal(deliveryRes.body.data.cobros_paqueteria.length, 0, "Entregar no debe inventar un cobro");
+    assert.equal(deliveryRes.body.data.cobros_paqueteria.length, 2);
+    assert.equal(deliveryRes.body.data.cobros_paqueteria[1].monto, 17, "Solo se cobra el saldo pendiente, incluida la multa");
     const duplicateDelivery = response(); (duplicateDelivery.locals.auth as any).paqueteriaId = String(company);
     await deliverMyCourierOrder({ params: { id: String(delivery._id) } } as any, duplicateDelivery as any);
     assert.equal(duplicateDelivery.code, 404, "No se puede entregar ni sumar multa dos veces");
@@ -142,7 +146,8 @@ async function main() {
     const finePending = await invoke(listCourierSettlement, { id: String(company) });
     const fineItem = finePending.body.data.find((item: any) => String(item._id) === String(possibleFine._id));
     assert.equal(fineItem.tipo_ajuste, "multa"); assert.equal(fineItem.saldo, 2);
-    assert.equal((await invoke(recordCourierCollection, possibleFineParams, { pagador: "comprador", receptor: "paqueteria", monto: 2, clave: "test-fine-courier-001" })).code, 200);
+    assert.equal(fineDelivery.body.data.cobros_paqueteria.find((entry: any) => entry.concepto === "multa_posterior")?.monto, 2, "La multa posterior se registra como cobrada al entregar");
+    assert.equal((await invoke(recordCourierCollection, possibleFineParams, { pagador: "comprador", receptor: "paqueteria", monto: 2, clave: "test-fine-courier-001" })).code, 400, "La multa no se puede cobrar dos veces");
     const settledFine = await invoke(settleCourierOrder, possibleFineParams);
     assert.equal(settledFine.code, 200); assert.equal(settledFine.body.data.ajuste_multa.saldo, 2);
     assert.notEqual((await invoke(settleCourierOrder, possibleFineParams)).code, 200, "El ajuste no se liquida dos veces");

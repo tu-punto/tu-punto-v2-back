@@ -6,6 +6,7 @@ import { VentaExternaModel } from "../entities/implements/VentaExternaSchema";
 import { PaqueteriaModel } from "../entities/implements/PaqueteriaSchema";
 import { OrderGuideService } from "../services/orderGuide.service";
 import { SimplePackageBranchPriceModel } from "../entities/implements/SimplePackageBranchPriceSchema";
+import { SucursalModel } from "../entities/implements/SucursalSchema";
 import { PackageEscalationConfigService } from "../services/packageEscalationConfig.service";
 import { SEND_TO_BRANCH_STATUS, IN_TRANSIT_STATUS, READY_FOR_PICKUP_STATUS } from "../utils/branchTransferStatus";
 
@@ -52,7 +53,7 @@ export const listMyCourierOrders = async (req: Request, res: Response) => {
   const query: any = { paqueteria: id };
   if (req.query.status) query.estado_pedido = String(req.query.status);
   const rows = await VentaExternaModel.find(query).sort({ fecha_pedido: -1 })
-    .populate({ path: "origen_sucursal", select: "_id nombre" }).populate({ path: "destino_sucursal", select: "_id nombre" }).lean();
+    .populate({ path: "origen_sucursal", select: "_id nombre" }).populate({ path: "destino_sucursal", select: "_id nombre" }).populate({ path: "sucursal", select: "_id nombre" }).lean();
   return res.json({ success: true, data: rows.map(present) });
 };
 
@@ -92,6 +93,9 @@ export const createMyCourierOrders = async (req: Request, res: Response) => {
           created.push(existing); continue;
         }
       }
+      if (!reverse || String(route.origen_paqueteria) !== String(courier._id) || route.destino_tipo === "paqueteria") throw new Error("La ruta debe ir de la paquetería a una sucursal de Tu Punto");
+      const destination: any = await SucursalModel.findById(route.destino_sucursal).select("nombre").lean();
+      if (!destination) throw new Error("La sucursal de destino no está disponible");
       // Do not trust a client-supplied total as proof of actual package count.
       const packageCount = packages.length;
       const routePricing = await PackageEscalationConfigService.getDeliveryPricing({ routeId: String(route._id), packageCount, packageSize, deliverySpaces: 1, escalationSpaces: packageCount, fallbackRoutePrice: Number(route.precio || 0) });
@@ -116,7 +120,7 @@ export const createMyCourierOrders = async (req: Request, res: Response) => {
         origen_paqueteria: reverse ? courier._id : undefined,
         destino_sucursal: reverse ? route.destino_sucursal : undefined,
         destino_paqueteria: reverse ? undefined : courier._id,
-        lugar_entrega: reverse ? "Sucursal Tu Punto" : courier.nombre,
+        lugar_entrega: destination.nombre,
       });
       await OrderGuideService.assignOrderGuide(row);
       try { await row.save(); created.push(row.toObject()); }
@@ -177,10 +181,12 @@ export const deliverMyCourierOrder = async (req: Request, res: Response) => {
   const row: any = await VentaExternaModel.findOne({ _id: req.params.id, paqueteria: courier._id, destino_paqueteria: courier._id, estado_pedido: READY_FOR_PICKUP_STATUS, anulado: { $ne: true } }).lean();
   if (!row) return res.status(404).json({ success: false, msg: "Pedido no disponible para entregar" });
   const fine = calculateFine(row);
+  const buyerAlreadyCollected = (row.cobros_paqueteria || []).filter((entry: any) => entry.pagador === "comprador" && entry.concepto !== "multa_posterior").reduce((sum: number, entry: any) => sum + Number(entry.monto || 0), 0);
+  const pendingBuyer = row.liquidacion_paqueteria?.pagada ? fine : money(Number(row.monto_paga_comprador || 0) + fine - buyerAlreadyCollected);
   const revision = row.liquidacion_revision == null ? { $in: [null, 0] } : row.liquidacion_revision;
   const updated = await VentaExternaModel.findOneAndUpdate(
     { _id: row._id, paqueteria: courier._id, destino_paqueteria: courier._id, estado_pedido: READY_FOR_PICKUP_STATUS, anulado: { $ne: true }, liquidacion_revision: revision },
-    { $set: { estado_pedido: "Entregado", delivered: true, hora_entrega_real: new Date(), late_pickup_fee: fine, monto_paga_comprador: money(Number(row.monto_paga_comprador || 0) + fine), deuda_comprador: money(Number(row.deuda_comprador || 0) + fine), saldo_cobrar: money(Number(row.saldo_cobrar || 0) + fine), ...(fine > 0 && row.liquidacion_paqueteria?.pagada ? { ajuste_multa: { monto: fine, pagada: false } } : {}) }, $inc: { liquidacion_revision: 1 } },
+    { $set: { estado_pedido: "Entregado", delivered: true, hora_entrega_real: new Date(), late_pickup_fee: fine, monto_paga_comprador: money(Number(row.monto_paga_comprador || 0) + fine), deuda_comprador: money(Number(row.deuda_comprador || 0) + fine), saldo_cobrar: money(Number(row.saldo_cobrar || 0) + fine), ...(fine > 0 && row.liquidacion_paqueteria?.pagada ? { ajuste_multa: { monto: fine, pagada: false } } : {}) }, ...(pendingBuyer > 0 ? { $push: { cobros_paqueteria: { clave: `entrega-${row._id}`, receptor: "paqueteria", pagador: "comprador", monto: pendingBuyer, fecha: new Date(), registrado_por: String(res.locals.auth?.id || "sistema"), ...(row.liquidacion_paqueteria?.pagada ? { concepto: "multa_posterior" } : {}) } } } : {}), $inc: { liquidacion_revision: 1 } },
     { new: true }
   ).lean();
   if (!updated) return res.status(409).json({ success: false, msg: "El pedido cambió; actualiza la pantalla" });
