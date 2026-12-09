@@ -54,8 +54,10 @@ const markAsRegistered = async (shippingGuideID: string) => {
     return await ShippingGuideRepository.markAsRegistered(shippingGuideID);
 }
 
-const updateObservations = async (shippingGuideID: string, observaciones: string) => {
-    return await ShippingGuideRepository.updateObservations(shippingGuideID, observaciones);
+const markListReceived = async (shippingGuideID: string) => ShippingGuideRepository.markListReceived(shippingGuideID);
+
+const updateObservations = async (shippingGuideID: string, observaciones: string, rechazar: boolean) => {
+    return await ShippingGuideRepository.updateObservations(shippingGuideID, observaciones, rechazar);
 };
 
 export const ShippingGuideService = {
@@ -65,5 +67,6 @@ export const ShippingGuideService = {
     uploadShipping,
     markAsDelivered,
     markAsRegistered,
+    markListReceived,
     updateObservations,
 }

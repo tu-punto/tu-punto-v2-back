@@ -22,6 +22,7 @@ import { InventoryAuditActor, InventoryAuditService } from "./inventoryAudit.ser
 import { NotificationService } from "./notification.service";
 import { UserModel } from "../entities/implements/UserSchema";
 import { CRITICAL_STOCK_THRESHOLD } from "../constants/stock";
+import { getSellerToolsConfig, sellerToolEnabled } from "./sellerTools.service";
 
 interface Feature {
   feature: string;
@@ -59,6 +60,11 @@ const notifyCriticalStockIfNeeded = async (
 
   const sellerId = String(afterProduct?.id_vendedor || beforeProduct?.id_vendedor || "").trim();
   if (!sellerId || !Types.ObjectId.isValid(sellerId)) return;
+  const [seller, toolsConfig] = await Promise.all([
+    VendedorModel.findById(sellerId).select("can_access_stock_alerts seller_tools_offer_version").lean(),
+    getSellerToolsConfig(),
+  ]);
+  if (!sellerToolEnabled(seller, toolsConfig, "alerts")) return;
 
   const beforeBranch = (beforeProduct.sucursales || []).find(
     (branch: any) => String(branch?.id_sucursal || "") === String(sucursalId || "")
@@ -729,16 +735,15 @@ const updatePrice = async (
 ) => {
   const normalizedUpdates = Array.isArray(updates) ? updates : [updates];
   const result = [];
+  const byProduct = new Map<string, typeof normalizedUpdates>();
 
   for (const u of normalizedUpdates) {
-    const updated = await ProductRepository.updatePriceInSucursal(
-      u.productId,
-      {
-        variantKey: u.variantKey,
-        variantes: u.variantes,
-        precio: u.precio
-      }
-    );
+    const group = byProduct.get(u.productId) || [];
+    group.push(u);
+    byProduct.set(u.productId, group);
+  }
+  for (const [productId, productUpdates] of byProduct) {
+    const updated = await ProductRepository.updatePricesInSucursal(productId, productUpdates);
     result.push(updated);
   }
 

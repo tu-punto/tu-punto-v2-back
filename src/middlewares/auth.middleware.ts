@@ -2,6 +2,7 @@ import { NextFunction, Request, Response } from "express";
 import { verifyToken } from "../helpers/jwt";
 import { UserModel } from "../entities/implements/UserSchema";
 import { VendedorModel } from "../entities/implements/VendedorSchema";
+import { getSellerToolsConfig, sellerToolEnabled } from "../services/sellerTools.service";
 import { ALL_APP_ROLES, normalizeUserRole, roleSatisfies } from "../constants/roles";
 import {
   resolveSellerByUserId,
@@ -69,7 +70,7 @@ export const requireAuth = async (req: Request, res: Response, next: NextFunctio
     };
 
     const user = await UserModel.findById(decoded.id)
-      .select("must_change_password role email")
+      .select("must_change_password role email paqueteria")
       .lean();
     if (!user) {
       return res.status(401).json({ success: false, msg: "Usuario no encontrado" });
@@ -77,6 +78,9 @@ export const requireAuth = async (req: Request, res: Response, next: NextFunctio
 
     if ((user as any)?.email) {
       authData.email = String((user as any).email).trim().toLowerCase();
+    }
+    if (role === "paqueteria" && (user as any)?.paqueteria) {
+      authData.paqueteriaId = String((user as any).paqueteria);
     }
 
     if (role === "seller") {
@@ -147,8 +151,9 @@ export const requireSellerFeature = (feature: "can_access_seller_dashboard" | "c
     if (String(auth?.role || "").toLowerCase() !== "seller") return next();
     const sellerId = String(auth?.sellerId || "").trim();
     if (!sellerId) return res.status(403).json({ success: false, msg: "No se pudo identificar al vendedor" });
-    const seller = await VendedorModel.findById(sellerId).select(feature).lean();
-    if ((seller as any)?.[feature] !== true) return res.status(403).json({ success: false, msg: "Este modulo no esta habilitado" });
+    const [seller, config] = await Promise.all([VendedorModel.findById(sellerId).select(`${feature} seller_tools_offer_version`).lean(), getSellerToolsConfig()]);
+    const tool = feature === "can_access_seller_dashboard" ? "dashboard" : "inventory";
+    if (!sellerToolEnabled(seller, config, tool)) return res.status(403).json({ success: false, msg: "Este modulo no esta habilitado" });
     next();
   };
 };

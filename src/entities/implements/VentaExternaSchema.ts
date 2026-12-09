@@ -7,6 +7,54 @@ const VentaExternaSchema = new Schema({
         ref: 'Vendedor',
         required: false
     },
+    paqueteria: {
+        type: Types.ObjectId,
+        ref: 'Paqueteria',
+        required: false,
+        index: true,
+    },
+    creado_por_paqueteria: { type: Boolean, default: false },
+    importacion_huella: { type: String, select: false },
+    liquidacion_revision: { type: Number, default: 0 },
+    cobros_paqueteria: [{
+        _id: false,
+        clave: { type: String, required: true },
+        receptor: { type: String, enum: ['tupunto', 'paqueteria'], required: true },
+        pagador: { type: String, enum: ['vendedor', 'comprador'], required: true },
+        monto: { type: Number, min: 0.01, required: true },
+        fecha: { type: Date, required: true },
+        registrado_por: { type: String, required: true },
+        concepto: { type: String, enum: ['multa_posterior'], required: false },
+    }],
+    liquidacion_paqueteria: {
+        pagada: { type: Boolean, default: false },
+        fecha: { type: Date },
+        usuario: { type: String },
+        saldo: { type: Number },
+    },
+    ajuste_multa: {
+        monto: { type: Number, min: 0 },
+        pagada: { type: Boolean, default: false },
+        fecha: { type: Date },
+        usuario: { type: String },
+        saldo: { type: Number },
+    },
+    paqueteria_codigo_guia: {
+        type: Number,
+        required: false,
+        min: 2,
+    },
+    paqueteria_pricing_snapshot: {
+        fixed_price: { type: Number, required: false, min: 0 },
+        fine_every_days: { type: Number, required: false, min: 1 },
+        fine_amount: { type: Number, required: false, min: 0 },
+        monto_para_tupunto: { type: Number, required: false, min: 0 },
+        monto_para_tupunto_registrado_por: { type: String },
+        monto_para_tupunto_registrado_en: { type: Date },
+        paga_delivery: { type: String, enum: ['tupunto', 'paqueteria'], required: false },
+        ruta_id: { type: Schema.Types.ObjectId, ref: 'SimplePackageBranchPrice' },
+        tarifa_ruta: { type: Number, min: 0 },
+    },
     carnet_vendedor: {
         type: String,
         required: true,
@@ -138,6 +186,12 @@ const VentaExternaSchema = new Schema({
         ref: 'Sucursal',
         required: false
     },
+    destino_paqueteria: {
+        type: Schema.Types.ObjectId,
+        ref: 'Paqueteria',
+        required: false
+    },
+    origen_paqueteria: { type: Schema.Types.ObjectId, ref: 'Paqueteria', required: false },
     nombre_flota: {
         type: String,
         required: false
@@ -331,6 +385,10 @@ const VentaExternaSchema = new Schema({
     },
     pickup_fee_started_at: {
         type: Date,
+        required: false,
+    },
+    pickup_fee_first_after_days: {
+        type: Number,
         required: false,
     },
     public_tracking_ready_for_pickup_whatsapp_sent_at: {

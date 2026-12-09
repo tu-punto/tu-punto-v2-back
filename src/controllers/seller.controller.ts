@@ -309,8 +309,9 @@ export const registerSeller = async (req: Request, res: Response) => {
     const sellerPayload = req.body;
     const createdSeller = await SellerService.registerSeller(sellerPayload);
     res.json({ ok: true, createdSeller });
-  } catch (err) {
-    res.status(500).json({ msg: "Error registrando vendedor", err });
+  } catch (err: any) {
+    const unsupported = err?.code === 20 || /Transaction numbers are only allowed/i.test(String(err?.message || ""));
+    res.status(500).json({ msg: unsupported ? "La base de datos debe admitir transacciones para cobrar herramientas" : "Error registrando vendedor" });
   }
 };
 
@@ -319,8 +320,8 @@ export const updateSeller = async (req: Request, res: Response) => {
     const authRole = String(res.locals.auth?.role || "").toLowerCase();
     const incomingData = req.body?.newData || {};
 
-    const specialFields = ["is_external", "can_access_seller_dashboard", "can_access_personal_inventory"];
-    if (authRole === "seller" && specialFields.some((field) => Object.prototype.hasOwnProperty.call(incomingData, field))) {
+    const specialFields = ["is_external", "can_access_seller_dashboard", "can_access_personal_inventory", "can_access_stock_alerts", "seller_tools_prices", "seller_tools_offer_version"];
+    if (authRole === "seller" && Object.keys(incomingData).some((field) => field.startsWith("$") || field.includes(".") || specialFields.includes(field))) {
       return res.status(403).json({ ok: false, msg: "No autorizado para editar pantallas especiales" });
     }
 
@@ -351,7 +352,8 @@ export const renewSeller = async (req: Request, res: Response) => {
     console.error("Error renovando vendedor:", err);
 
     const status = err.status || 500;
-    const msg = err.msg || "Error renovando vendedor";
+    const unsupported = err?.code === 20 || /Transaction numbers are only allowed/i.test(String(err?.message || ""));
+    const msg = unsupported ? "La base de datos debe admitir transacciones para cobrar herramientas" : (err.msg || err.message || "Error renovando vendedor");
 
     res.status(status).json({ ok: false, msg });
   }

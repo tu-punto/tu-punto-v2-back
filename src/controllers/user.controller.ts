@@ -8,6 +8,7 @@ import { UserService } from "../services/user.service";
 import { generateToken } from "../helpers/jwt";
 import { getJwtSecret } from "../config/secrets";
 import { VendedorModel } from "../entities/implements/VendedorSchema"; 
+import { getSellerToolsConfig, sellerToolEnabled } from "../services/sellerTools.service";
 import { TrabajadorModel } from "../entities/implements/TrabajadorSchema";
 import { UserModel } from "../entities/implements/UserSchema";
 import { VentaModel } from "../entities/implements/VentaSchema";
@@ -209,6 +210,7 @@ export const registerUserController = async (req: Request, res: Response) => {
       role: normalizedRole,
       password: encryptPassword,
       sucursal: resolveUserBranchForRole(normalizedRole, user.sucursal ?? user.sucursalId),
+      paqueteria: normalizedRole === "paqueteria" ? new Types.ObjectId(String(user.paqueteria)) : undefined,
       vendedores_autorizados:
         normalizedRole === "farmer" ? await validateAuthorizedSellerIds(user.vendedores_autorizados) : [],
       system_access_hours: normalizedRole === "operator" ? normalizeAccessHours(user.system_access_hours) : undefined,
@@ -538,8 +540,10 @@ export const getUserInfoController = async (req: Request, res: Response) => {
       });
       userObj.seller_can_access_inventory = userObj.seller_has_commission_service === true;
       userObj.seller_is_external = sellerAccessData?.is_external === true;
-      userObj.seller_can_access_dashboard = sellerAccessData?.can_access_seller_dashboard === true;
-      userObj.seller_can_access_personal_inventory = sellerAccessData?.can_access_personal_inventory === true;
+      const toolsConfig = await getSellerToolsConfig();
+      userObj.seller_can_access_dashboard = sellerToolEnabled(sellerAccessData, toolsConfig, "dashboard");
+      userObj.seller_can_access_personal_inventory = sellerToolEnabled(sellerAccessData, toolsConfig, "inventory");
+      userObj.seller_can_access_stock_alerts = sellerToolEnabled(sellerAccessData, toolsConfig, "alerts");
       userObj.seller_amortizacion = sellerAccessData?.amortizacion ?? null;
       userObj.seller_precio_paquete = sellerAccessData?.precio_paquete ?? null;
     }
@@ -665,7 +669,7 @@ export const getAdminsController = async (req: Request, res: Response) => {
 export const updateUserController = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    const { email, role, password, sucursal, sucursalId, system_access_hours, vendedores_autorizados } = req.body;
+    const { email, role, password, sucursal, sucursalId, paqueteria, system_access_hours, vendedores_autorizados } = req.body;
     const authRole = normalizeUserRole(res.locals.auth?.role);
     const existingUser = await UserService.getUserByIdService(id);
 
@@ -695,6 +699,7 @@ export const updateUserController = async (req: Request, res: Response) => {
       email,
       role: existingRole === "superadmin" ? "superadmin" : normalizedRole,
       sucursal: resolveUserBranchForRole(normalizedRole, sucursal ?? sucursalId),
+      paqueteria: normalizedRole === "paqueteria" ? new Types.ObjectId(String(paqueteria)) : null,
       vendedores_autorizados:
         normalizedRole === "farmer" ? await validateAuthorizedSellerIds(vendedores_autorizados) : [],
     };

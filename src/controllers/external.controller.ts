@@ -84,7 +84,7 @@ export const getExternalSaleByID = async (req: Request, res: Response) => {
 export const registerExternalSale = async (req: Request, res: Response) => {
     const externalSale = req.body;
     try {
-        const newExternalSale = await ExternalSaleService.registerExternalSale(externalSale);
+        const newExternalSale = await ExternalSaleService.registerExternalSale({ ...externalSale, cobro_registrado_por: String(res.locals.auth?.id || "") });
         res.json({
             status: true,
             newExternalSale,
@@ -100,7 +100,7 @@ export const registerExternalSale = async (req: Request, res: Response) => {
 
 export const registerExternalSalesByPackages = async (req: Request, res: Response) => {
     try {
-        const createdSales = await ExternalSaleService.registerExternalSalesByPackages(req.body);
+        const createdSales = await ExternalSaleService.registerExternalSalesByPackages({ ...req.body, cobro_registrado_por: String(res.locals.auth?.id || "") });
         res.json({
             success: true,
             createdCount: createdSales.length,
@@ -166,11 +166,11 @@ export const annulExternalSaleByID = async (req: Request, res: Response) => {
 export const updateExternalSaleByID = async (req: Request, res: Response) => {
     const { id } = req.params;
     const updateData = req.body;
-    const auth = res.locals.auth as { role?: string } | undefined;
+    const auth = res.locals.auth as { role?: string; id?: string } | undefined;
     const role = String(auth?.role || "").toLowerCase();
     
     try {
-        const updatedSale = await ExternalSaleService.updateExternalSaleByID(id, updateData, { actorRole: role });
+        const updatedSale = await ExternalSaleService.updateExternalSaleByID(id, updateData, { actorRole: role, actorId: auth?.id });
         
         if (!updatedSale) {
             return res.status(404).json({

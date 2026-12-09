@@ -12,7 +12,7 @@ import {
   hasSimplePackageServiceEnabled,
 } from "../utils";
 import { IFlujoFinanciero } from "../entities/IFlujoFinanciero";
-import { Types } from "mongoose";
+import { ClientSession, Types } from "mongoose";
 import { SellerPdfService } from "../services/sellerPdf.service"; // Importar el servicio de generación de PDF
 import dayjs from "dayjs";
 import moment from "moment-timezone";
@@ -34,6 +34,9 @@ import { hashPassword } from "../helpers/auth";
 import { ProductPromotionModel } from "../entities/implements/ProductPromotionSchema";
 import { includesNormalized } from "../utils/search";
 import { SellerPaymentLimitModel } from "../entities/implements/SellerPaymentLimitSchema";
+import { buildToolCharges, getSellerToolsConfig, TOOL_FIELDS, TOOL_KEYS, validateToolPrices } from "./sellerTools.service";
+import { VendedorModel } from "../entities/implements/VendedorSchema";
+import { FlujoFinancieroModel } from "../entities/implements/FlujoFinancieroSchema";
 const saveFlux = async (flux: IFlujoFinanciero) =>
   await FinanceFluxRepository.registerFinanceFlux(flux);
 
@@ -212,6 +215,13 @@ const buildServiceIncomeFlux = ({
     monto_sin_descuento: baseAmount,
   };
 };
+
+const buildToolDetails = buildToolCharges;
+
+const buildToolFlux = (detail: any, sellerId: any, concept: string, date: Date, esDeuda: boolean): IFlujoFinanciero => ({
+  tipo: "INGRESO", categoria: "SERVICIO", concepto: `${concept} — ${detail.name}`,
+  monto: detail.total, fecha: date, esDeuda, id_vendedor: new Types.ObjectId(String(sellerId)),
+});
 
 type SellerListFilters = {
   sellerId?: string;
@@ -561,7 +571,7 @@ const getSellerAlerts = async (includeRows = false) => {
 };
 
 const PAYMENT_LIMIT_KEY = "global";
-const SELLER_VISIBLE_LIMIT_BUFFER = 20000;
+const SELLER_VISIBLE_LIMIT_BUFFER = 30000;
 
 const getSellerPaymentLimit = async () => {
   const config = await SellerPaymentLimitModel.findOne({ configKey: PAYMENT_LIMIT_KEY }).lean();
@@ -773,13 +783,13 @@ const buildInitialSellerPassword = (seller: any) => {
   return "123456";
 };
 
-const createOrLinkSellerUser = async (seller: any) => {
+const createOrLinkSellerUser = async (seller: any, session?: ClientSession) => {
   const email = String(seller?.mail || "").trim().toLowerCase();
   if (!email) {
     throw new Error("El vendedor debe tener un mail para crear su usuario");
   }
 
-  const existingUser = await UserModel.findOne({ email });
+  const existingUser = await UserModel.findOne({ email }).session(session || null);
   const sellerId = new Types.ObjectId(seller._id);
 
   if (existingUser) {
@@ -792,31 +802,37 @@ const createOrLinkSellerUser = async (seller: any) => {
     }
 
     existingUser.vendedor = sellerId;
-    await existingUser.save();
-    await SellerRepository.updateSeller(seller._id, { user: existingUser._id } as any);
+    await existingUser.save({ session });
+    await VendedorModel.updateOne({ _id: seller._id }, { $set: { user: existingUser._id } }, { session });
     return existingUser;
   }
 
   const password = await hashPassword(buildInitialSellerPassword(seller));
-  const user = await UserModel.create({
+  const user = new UserModel({
     email,
     password,
     role: "seller",
     vendedor: sellerId,
     must_change_password: true,
   });
-  await SellerRepository.updateSeller(seller._id, { user: user._id } as any);
+  await user.save({ session });
+  await VendedorModel.updateOne({ _id: seller._id }, { $set: { user: user._id } }, { session });
   return user;
 };
 
 const registerSeller = async (seller: any & { esDeuda: boolean }) => {
   const normalizedSeller = await normalizeSellerServiceValues(seller);
+  const toolsConfig = await getSellerToolsConfig();
+  normalizedSeller.seller_tools_offer_version = TOOL_KEYS.some(key => normalizedSeller[TOOL_FIELDS[key]] === true)
+    ? Number(toolsConfig.version || 0) : 0;
+  normalizedSeller.seller_tools_prices = validateToolPrices(normalizedSeller.seller_tools_prices || {}, true);
   const montoTotal = calcSellerDebt(normalizedSeller);
   const discountPercent = normalizeDiscountPercent(normalizedSeller.descuento_porcentaje);
+  const toolDetails = buildToolDetails(normalizedSeller, toolsConfig, discountPercent);
   const montoConDescuento = buildServiceIncomeDetail(
     normalizedSeller.pago_sucursales,
     discountPercent
-  ).reduce((sum, item) => sum + item.total, 0);
+  ).reduce((sum, item) => sum + item.total, 0) + toolDetails.reduce((sum, item) => sum + item.total, 0);
   const deuda = normalizedSeller.esDeuda ? montoConDescuento : 0;
   const email = String(normalizedSeller?.mail || "").trim().toLowerCase();
   if (!email) {
@@ -831,22 +847,32 @@ const registerSeller = async (seller: any & { esDeuda: boolean }) => {
     throw new Error("Ya existe un usuario vendedor con ese mail");
   }
 
-  const nuevo = await SellerRepository.registerSeller({ ...normalizedSeller, mail: email, deuda });
-  await createOrLinkSellerUser(nuevo);
-
-  await saveFlux(
-    buildServiceIncomeFlux({
+  let nuevo: any;
+  const register = async (session?: ClientSession) => {
+      nuevo = new VendedorModel({ ...normalizedSeller, mail: email, deuda });
+      await nuevo.save({ session });
+      await createOrLinkSellerUser(nuevo, session);
+      const date = new Date();
+      const concept = `Alta hasta el ${dayjs(new Date(nuevo.fecha_vigencia)).format("DD/MM/YYYY")}`;
+      await new FlujoFinancieroModel(buildServiceIncomeFlux({
       pagoSucursales: normalizedSeller.pago_sucursales,
       baseAmount: montoTotal,
       discountPercent,
-      concept: `Alta hasta el ${dayjs(new Date(nuevo.fecha_vigencia)).format(
-        "DD/MM/YYYY"
-      )}`,
-      date: new Date(),
+      concept, date,
       esDeuda: normalizedSeller.esDeuda,
       sellerId: nuevo._id,
-    })
-  );
+      })).save({ session });
+      for (const detail of toolDetails) {
+        await new FlujoFinancieroModel(buildToolFlux(detail, nuevo._id, concept, date, normalizedSeller.esDeuda)).save({ session });
+      }
+  };
+  if (toolDetails.length) {
+    const session = await VendedorModel.db.startSession();
+    try { await session.withTransaction(() => register(session)); }
+    finally { await session.endSession(); }
+  } else {
+    await register();
+  }
 
   return nuevo;
 };
@@ -861,6 +887,10 @@ const updateSeller = async (id: string, data: any) => {
     "declinacion_servicio_retiro_realizado"
   );
   const updatePayload: any = { ...normalizedData };
+  delete updatePayload.seller_tools_offer_version;
+  if (Object.prototype.hasOwnProperty.call(updatePayload, "seller_tools_prices")) {
+    updatePayload.seller_tools_prices = validateToolPrices(updatePayload.seller_tools_prices, true);
+  }
 
   if (hasPickupField) {
     if (normalizedData.declinacion_servicio_retiro_realizado) {
@@ -926,9 +956,10 @@ const syncSellerProductBranches = async (
 };
 const canRemoveSucursalFromSeller = async (
   sellerId: string,
-  idSucursal: string
+  idSucursal: string,
+  session?: ClientSession
 ): Promise<boolean> => {
-  const productos = await ProductoModel.find({ id_vendedor: sellerId });
+  const productos = await ProductoModel.find({ id_vendedor: sellerId }).session(session || null);
 
   for (const producto of productos) {
     const sucursal = producto.sucursales?.find(
@@ -945,7 +976,8 @@ const canRemoveSucursalFromSeller = async (
 const handleSucursalRemovals = async (
   sellerId: string,
   anteriores: any[],
-  actuales: any[]
+  actuales: any[],
+  session?: ClientSession
 ) => {
   const eliminadas = anteriores.filter(
     (prev) =>
@@ -961,7 +993,8 @@ const handleSucursalRemovals = async (
     const idSucursal = sucursal.id_sucursal.toString();
     const puedeEliminar = await canRemoveSucursalFromSeller(
       sellerId,
-      idSucursal
+      idSucursal,
+      session
     );
 
     if (!puedeEliminar) {
@@ -982,7 +1015,8 @@ const handleSucursalRemovals = async (
     const idSucursal = sucursal.id_sucursal.toString();
     await ProductoModel.updateMany(
       { id_vendedor: sellerId },
-      { $pull: { sucursales: { id_sucursal: idSucursal } } }
+      { $pull: { sucursales: { id_sucursal: idSucursal } } },
+      { session }
     );
   }
 };
@@ -1058,6 +1092,9 @@ const renewSellerWithMonths = async (id: string, data: any & { esDeuda?: boolean
   const discountPercent = normalizeDiscountPercent(data.descuento_porcentaje);
   const renewalStart = moment.tz(vendedor.fecha_vigencia, PAYMENT_TZ).startOf("day");
   const finalVigencia = renewalStart.clone().add(monthsToRenew, "month").toDate();
+  const toolsConfig = await getSellerToolsConfig();
+  const toolDetails = buildToolDetails(vendedor, toolsConfig, discountPercent);
+  const monthlyToolCharge = toolDetails.reduce((sum, item) => sum + item.total, 0);
 
   if (data.pago_sucursales) {
     data.pago_sucursales = applyBranchExitOnRenewal(
@@ -1075,12 +1112,13 @@ const renewSellerWithMonths = async (id: string, data: any & { esDeuda?: boolean
     data.deuda = nuevaDeuda;
   }
 
+  if (monthlyToolCharge > 0 && data.esDeuda) {
+    nuevaDeuda = roundMoney(nuevaDeuda + monthlyToolCharge * monthsToRenew);
+    data.deuda = nuevaDeuda;
+  }
+
   const previousBranches = vendedor.pago_sucursales || [];
   const nextBranches = data.pago_sucursales || [];
-
-  if (data.pago_sucursales) {
-    await handleSucursalRemovals(id, previousBranches, nextBranches);
-  }
 
   const updateData = {
     ...data,
@@ -1089,31 +1127,50 @@ const renewSellerWithMonths = async (id: string, data: any & { esDeuda?: boolean
   delete (updateData as any).meses_renovacion;
   delete (updateData as any).descuento_porcentaje;
 
-  const actualizado = await SellerRepository.updateSeller(id, {
-    $set: updateData,
-    $unset: {
-      declinacion_servicio_fecha: "",
-      declinacion_servicio_fecha_limite_retiro: "",
-      declinacion_servicio_retiro_fecha: "",
-    },
-  } as any);
-
-  if (montoNuevo > 0 && actualizado) {
-    for (let i = 0; i < monthsToRenew; i++) {
-      const periodStart = renewalStart.clone().add(i, "month");
-      const periodEnd = renewalStart.clone().add(i + 1, "month");
-      await saveFlux(
-        buildServiceIncomeFlux({
-          pagoSucursales: data.pago_sucursales,
-          baseAmount: montoNuevo,
-          discountPercent,
-          concept: `Renovación hasta el ${periodEnd.format("DD/MM/YYYY")}`,
-          date: periodStart.toDate(),
-          esDeuda: data.esDeuda ?? true,
-          sellerId: actualizado._id,
-        })
+  let actualizado: any;
+  const applyRenewal = async (session?: ClientSession) => {
+      if (data.pago_sucursales) await handleSucursalRemovals(id, previousBranches, nextBranches, session);
+      actualizado = await VendedorModel.findOneAndUpdate(
+        { _id: id, fecha_vigencia: vendedor.fecha_vigencia,
+          can_access_seller_dashboard: (vendedor as any).can_access_seller_dashboard ?? null,
+          can_access_personal_inventory: (vendedor as any).can_access_personal_inventory ?? null,
+          can_access_stock_alerts: (vendedor as any).can_access_stock_alerts ?? null,
+          seller_tools_offer_version: (vendedor as any).seller_tools_offer_version ?? null,
+          "seller_tools_prices.dashboard": (vendedor as any).seller_tools_prices?.dashboard ?? null,
+          "seller_tools_prices.inventory": (vendedor as any).seller_tools_prices?.inventory ?? null,
+          "seller_tools_prices.alerts": (vendedor as any).seller_tools_prices?.alerts ?? null,
+          ...(vendedor.deuda == null ? { $or: [{ deuda: null }, { deuda: { $exists: false } }] } : { deuda: vendedor.deuda }) },
+        { $set: updateData, $unset: {
+          declinacion_servicio_fecha: "", declinacion_servicio_fecha_limite_retiro: "", declinacion_servicio_retiro_fecha: "",
+        } }, { new: true, session }
       );
-    }
+      if (!actualizado) {
+        const error: any = new Error("El vendedor cambió durante la renovación. Vuelve a intentarlo.");
+        error.status = 409;
+        throw error;
+      }
+      if (montoNuevo > 0 || monthlyToolCharge > 0) {
+        for (let i = 0; i < monthsToRenew; i++) {
+          const periodStart = renewalStart.clone().add(i, "month");
+          const periodEnd = renewalStart.clone().add(i + 1, "month");
+          const flux = buildServiceIncomeFlux({
+            pagoSucursales: data.pago_sucursales || [], baseAmount: montoNuevo,
+            discountPercent, concept: `Renovación hasta el ${periodEnd.format("DD/MM/YYYY")}`,
+            date: periodStart.toDate(), esDeuda: data.esDeuda ?? true, sellerId: actualizado._id,
+          });
+          if (montoNuevo > 0) await new FlujoFinancieroModel(flux).save({ session });
+          for (const detail of toolDetails) {
+            await new FlujoFinancieroModel(buildToolFlux(detail, actualizado._id, `Renovación hasta el ${periodEnd.format("DD/MM/YYYY")}`, periodStart.toDate(), data.esDeuda ?? true)).save({ session });
+          }
+        }
+      }
+  };
+  if (monthlyToolCharge > 0) {
+    const session = await VendedorModel.db.startSession();
+    try { await session.withTransaction(() => applyRenewal(session)); }
+    finally { await session.endSession(); }
+  } else {
+    await applyRenewal();
   }
 
   const nuevasSucursales = getNewSellerBranches(previousBranches, nextBranches);

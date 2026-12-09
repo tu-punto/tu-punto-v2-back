@@ -42,17 +42,25 @@ const markAsDelivered = async(shippingGuideID: string) => {
 }
 
 const markAsRegistered = async(shippingGuideID: string) => {
-    return await GuiaEnviosModel.findByIdAndUpdate(
-        shippingGuideID,
-        { $set: { isRegistrado: true } },
+    return await GuiaEnviosModel.findOneAndUpdate(
+        { _id: shippingGuideID, lista_rechazada: { $ne: true } },
+        { $set: { isRegistrado: true, lista_recibida: true } },
         { new: true }
     );
 }
 
-const updateObservations = async (shippingGuideID: string, observaciones: string) => {
+const markListReceived = async (shippingGuideID: string) => {
+    return GuiaEnviosModel.findOneAndUpdate(
+        { _id: shippingGuideID, lista_rechazada: { $ne: true } },
+        { $set: { lista_recibida: true } },
+        { new: true }
+    );
+};
+
+const updateObservations = async (shippingGuideID: string, observaciones: string, rechazar: boolean) => {
     return await GuiaEnviosModel.findByIdAndUpdate(
         shippingGuideID,
-        { $set: { observaciones: String(observaciones || "").trim() } },
+        { $set: { observaciones: String(observaciones || "").trim(), ...(rechazar ? { lista_rechazada: true } : {}) } },
         { new: true }
     );
 };
@@ -64,5 +72,6 @@ export const ShippingGuideRepository = {
     uploadShipping,
     markAsDelivered,
     markAsRegistered,
+    markListReceived,
     updateObservations,
 }

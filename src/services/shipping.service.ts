@@ -21,6 +21,7 @@ import { ExternalSaleRepository } from "../repositories/external.repository";
 import { ExternalSaleService } from "./external.service";
 import { OrderGuideService } from "./orderGuide.service";
 import { OrderGuideWhatsappService } from "./orderGuideWhatsapp.service";
+import { getCourierReceivedByTuPunto, getVerifiedCourierBuyerPayment } from "../utils/courierCollections";
 import { addLatePickupFeeToPayment, calculateLatePickupFee, resolveBranchPickupFeeStart } from "../utils/latePickupFee";
 import { resolveBranchTransferInitialStatus } from "../utils/branchTransferStatus";
 import { CatalogOrderIntegrationService } from "./catalogOrderIntegration.service";
@@ -30,6 +31,7 @@ import { InventoryAuditActor } from "./inventoryAudit.service";
 import { FinanceStatsAggregateService } from "./financeStatsAggregate.service";
 import { AdelantoTuPuntoService } from "./adelantoTuPunto.service";
 import { AdelantoTuPuntoModel } from "../entities/implements/AdelantoTuPuntoSchema";
+import { BoxCloseService } from "./boxClose.service";
 
 const getAllShippings = async () => {
   return await ShippingRepository.findAll();
@@ -417,6 +419,8 @@ const getExternalBuyerChargeAmount = (sale: any): number =>
   );
 
 const getExternalDeliveredPaymentTotals = (sale: any) => {
+  const verifiedCourierPayment = getVerifiedCourierBuyerPayment(sale);
+  if (verifiedCourierPayment) return verifiedCourierPayment;
   const buyerAmount = getExternalBuyerChargeAmount(sale);
   const subtotalQr = roundCurrency(Number(sale?.subtotal_qr || 0));
   const subtotalEfectivo = roundCurrency(Number(sale?.subtotal_efectivo || 0));
@@ -446,7 +450,8 @@ const getExternalSellerPaymentTotals = (sale: any) => {
     };
   }
 
-  const amount = roundCurrency(Number(sale?.monto_paga_vendedor || sale?.amortizacion_vendedor || 0));
+  const recordedCourierAmount = getCourierReceivedByTuPunto(sale, "vendedor");
+  const amount = recordedCourierAmount === null ? roundCurrency(Number(sale?.monto_paga_vendedor || sale?.amortizacion_vendedor || 0)) : recordedCourierAmount;
   const method = String(sale?.metodo_pago || "").trim().toLowerCase();
 
   if (amount <= 0 || !method) {
@@ -661,10 +666,10 @@ const resolveInternalDestinationBranchId = (row: any) =>
   normalizeTextValue(row?.sucursal?._id || row?.sucursal || row?.destino_sucursal?._id || row?.destino_sucursal);
 
 const resolveExternalOriginBranchId = (row: any) =>
-  normalizeTextValue(row?.origen_sucursal?._id || row?.origen_sucursal || row?.sucursal?._id || row?.sucursal);
+  normalizeTextValue(row?.origen_paqueteria?._id || row?.origen_paqueteria || row?.origen_sucursal?._id || row?.origen_sucursal || row?.sucursal?._id || row?.sucursal);
 
 const resolveExternalDestinationBranchId = (row: any) =>
-  normalizeTextValue(row?.destino_sucursal?._id || row?.destino_sucursal || row?.sucursal?._id || row?.sucursal);
+  normalizeTextValue(row?.destino_paqueteria?._id || row?.destino_paqueteria || row?.destino_sucursal?._id || row?.destino_sucursal || row?.sucursal?._id || row?.sucursal);
 
 const isSimplePackageLike = (row: any) =>
   Boolean(row?.simple_package_order || row?.simple_package_source_id || normalizeTextLower(row?.service_origin) === "simple_package");
@@ -779,7 +784,9 @@ const mapExternalRowToShippingShape = (externalSale: any) => {
   const pagaComprador = Number(externalSale?.monto_paga_comprador ?? 0);
   const fechaBase = externalSale?.fecha_pedido || new Date().toISOString();
   const sucursalOrigen =
-    typeof externalSale?.origen_sucursal === "object"
+    externalSale?.origen_paqueteria && typeof externalSale.origen_paqueteria === "object"
+      ? externalSale.origen_paqueteria
+      : typeof externalSale?.origen_sucursal === "object"
       ? externalSale.origen_sucursal
       : typeof externalSale?.sucursal === "object"
       ? externalSale.sucursal
@@ -1036,7 +1043,7 @@ const getShippingDashboardList = async (params: ShippingDashboardParams) => {
       .sort({ hora_entrega_acordada: -1, _id: -1 })
       .lean(),
     VentaExternaModel.find(externalFilter)
-      .select("_id estado_pedido anulado fecha_pedido hora_entrega_real origen_sucursal destino_sucursal sucursal service_origin lugar_entrega")
+      .select("_id estado_pedido anulado fecha_pedido hora_entrega_real origen_sucursal origen_paqueteria destino_sucursal destino_paqueteria sucursal service_origin lugar_entrega")
       .sort({ fecha_pedido: -1, _id: -1 })
       .lean(),
     params.includeGlobalVendorIds ? getGlobalShippingVendorIds() : Promise.resolve([]),
@@ -1102,6 +1109,7 @@ const getShippingDashboardList = async (params: ShippingDashboardParams) => {
       ? VentaExternaModel.find({ _id: { $in: pageExternalIds.map((id) => new Types.ObjectId(id)) } })
           .populate({ path: "sucursal", select: "_id nombre" })
           .populate({ path: "origen_sucursal", select: "_id nombre" })
+          .populate({ path: "origen_paqueteria", select: "_id nombre" })
           .populate({ path: "destino_sucursal", select: "_id nombre" })
           .lean()
       : Promise.resolve([]),
@@ -1201,6 +1209,9 @@ const registerShipping = async (shipping: any) => {
   }
   const savedShipping = await ShippingRepository.registerShipping(shipping);
   await AdelantoTuPuntoService.syncForShipping(savedShipping);
+  await BoxCloseService.syncDeliveryCostBoxCloseOperation(savedShipping).catch((error) => {
+    console.error("[shipping-service] delivery-cost-box-close:error", error);
+  });
   const trackingCode = await NotificationService.ensureBuyerTrackingCode(savedShipping);
 
   if (savedShipping && !(savedShipping as any).buyer_tracking_code) {
@@ -1417,6 +1428,19 @@ const updateShipping = async (
   const isSimplePackageOrder =
     Boolean((shipping as any)?.simple_package_order) ||
     Boolean((shipping as any)?.simple_package_source_id);
+  const paidDeliveryOnly = newData?.solo_entrega_pagada === true;
+  if (paidDeliveryOnly) {
+    if (!(shipping as any)?.pagado_al_vendedor || !["LISTO PARA RECOGER", "En camino"].includes(String(shipping.estado_pedido)) || newData.estado_pedido !== "Entregado") {
+      throw new Error("Solo se puede registrar la entrega de un pedido pendiente pagado al vendedor");
+    }
+    if (isSimplePackageOrder) {
+      throw new Error("La entrega de paquetes simples debe procesarse por su flujo habitual");
+    }
+    newData = {
+      estado_pedido: "Entregado",
+      hora_entrega_real: moment().tz("America/La_Paz").format("YYYY-MM-DD HH:mm:ss"),
+    };
+  }
   const simplePackageDestinationEditRequested =
     isSimplePackageOrder &&
     (
@@ -1430,7 +1454,7 @@ const updateShipping = async (
   }
 
   const explicitRequestedStatus = normalizeStatusValue(newData?.estado_pedido);
-  normalizeOrderPaymentData(newData, shipping);
+  if (!paidDeliveryOnly) normalizeOrderPaymentData(newData, shipping);
   if (
     String((shipping as any)?.esta_pagado || "") !== "adelanto_tu_punto" &&
     String(newData?.esta_pagado || "") === "adelanto_tu_punto" &&
@@ -1447,7 +1471,7 @@ const updateShipping = async (
     newData.adelanto_tu_punto_qr = 0;
     newData.esta_pagado = "no";
   }
-  await normalizeShippingBranches(newData, shipping);
+  if (!paidDeliveryOnly) await normalizeShippingBranches(newData, shipping);
   const simplePackageDestination = isSimplePackageOrder
     ? simplePackageDestinationEditRequested
       ? null
@@ -1630,8 +1654,8 @@ const updateShipping = async (
           id_vendedor: sale.id_vendedor.toString(),
           utilidad: sale.utilidad,
           id_pedido: sale.id_pedido || shippingId,
-          subtotal: newData.pagado_al_vendedor ? 0 : subtotal,
-          pagado_al_vendedor: !!newData.pagado_al_vendedor,
+          subtotal: (newData.pagado_al_vendedor ?? (shipping as any).pagado_al_vendedor) ? 0 : subtotal,
+          pagado_al_vendedor: !!(newData.pagado_al_vendedor ?? (shipping as any).pagado_al_vendedor),
         });
       });
 
@@ -1661,6 +1685,9 @@ const updateShipping = async (
     await AdelantoTuPuntoService.syncForShipping(resShip, removedAdvance
       ? { reverted: true, reason: String(newData?.estado_pedido || "") === "Cancelado" ? "Pedido cancelado" : "Adelanto retirado del pedido" }
       : undefined);
+    await BoxCloseService.syncDeliveryCostBoxCloseOperation(resShip).catch((error) => {
+      console.error("[shipping-service] delivery-cost-box-close:error", error);
+    });
     if (
       (shipping as any)?.origen_pedido === "catalogo" &&
       fromStatus !== "Entregado" &&
@@ -2301,6 +2328,9 @@ const getDailySalesHistory = async (
         monto_total: sellerPaymentTotals.montoTotal,
         subtotal_efectivo: sellerPaymentTotals.subtotalEfectivo,
         subtotal_qr: sellerPaymentTotals.subtotalQr,
+        // Seller payments for courier orders are already recorded as service
+        // income; keep the history row but avoid adding it twice to the close.
+        exclude_from_box_close: Boolean(sale?.paqueteria) && !(sale?.creado_por_paqueteria && sale?.origen_sucursal),
         esta_pagado: sale.esta_pagado,
         is_external: true,
         productos_busqueda: productosBusqueda,

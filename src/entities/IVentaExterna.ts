@@ -9,6 +9,10 @@ export interface IVentaExterna {
     _id?: Types.ObjectId;
 
     id_vendedor?: Types.ObjectId;
+    paqueteria?: Types.ObjectId;
+    cobros_paqueteria?: Array<{ clave: string; receptor: "tupunto" | "paqueteria"; pagador: "vendedor" | "comprador"; monto: number; fecha: Date; registrado_por: string }>;
+    paqueteria_codigo_guia?: number;
+    paqueteria_pricing_snapshot?: { fixed_price: number; fine_every_days: number; fine_amount: number; monto_para_tupunto?: number; paga_delivery?: "tupunto" | "paqueteria"; ruta_id?: Types.ObjectId; tarifa_ruta?: number };
     carnet_vendedor: string;
     vendedor: string;
     telefono_vendedor?: string;
@@ -70,6 +74,7 @@ export interface IVentaExterna {
     public_tracking_schedule_base_at?: Date;
     public_tracking_ready_for_pickup_at?: Date;
     pickup_fee_started_at?: Date;
+    pickup_fee_first_after_days?: number;
     public_tracking_ready_for_pickup_whatsapp_sent_at?: Date;
     public_tracking_frozen?: boolean;
     public_tracking_frozen_status?: string;
@@ -88,6 +93,7 @@ export interface IVentaExterna {
     sucursal?: Types.ObjectId;
     origen_sucursal?: Types.ObjectId;
     destino_sucursal?: Types.ObjectId;
+    destino_paqueteria?: Types.ObjectId;
     nombre_flota?: string;
     precio_servicio?: number;
 }

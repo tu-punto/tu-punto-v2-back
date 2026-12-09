@@ -1,0 +1,21 @@
+import { Router } from "express";
+import { annulMyCourierOrder, createMyCourierOrders, listMyCourierOrders, listMyCourierRoutes, updateMyCourierOrder, updateMyCourierPrices, sendMyCourierOrder, receiveMyCourierOrder, deliverMyCourierOrder } from "../controllers/paqueteriaPortal.controller";
+import { requireAuth, requireRole } from "../middlewares/auth.middleware";
+import { recordCourierCollection } from "../controllers/paqueteriaLiquidacion.controller";
+const router = Router();
+router.use(requireAuth, requireRole("paqueteria"));
+router.get("/routes", listMyCourierRoutes);
+router.put("/prices", updateMyCourierPrices);
+router.get("/orders", listMyCourierOrders);
+router.post("/orders", createMyCourierOrders);
+router.put("/orders/:id", updateMyCourierOrder);
+router.post("/orders/:id/annul", annulMyCourierOrder);
+router.post("/orders/:id/send", sendMyCourierOrder);
+router.post("/orders/:id/receive", receiveMyCourierOrder);
+router.post("/orders/:id/deliver", deliverMyCourierOrder);
+router.post("/orders/:orderId/cobros", (req, res) => {
+  (req.params as Record<string, string>).id = String(res.locals.auth?.paqueteriaId || "");
+  req.body = { ...req.body, receptor: "paqueteria" };
+  return recordCourierCollection(req, res);
+});
+export default router;

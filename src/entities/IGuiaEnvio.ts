@@ -13,4 +13,6 @@ export interface IGuiaEnvio {
     observaciones?: string;
     isRecogido?: boolean;
     isRegistrado?: boolean;
+    lista_recibida?: boolean;
+    lista_rechazada?: boolean;
 }

@@ -7,9 +7,12 @@ import { SellerRepository } from "../repositories/seller.repository";
 import { OrderGuideService } from "./orderGuide.service";
 import { SimplePackageBranchPriceRepository } from "../repositories/simplePackageBranchPrice.repository";
 import { SucursalModel } from "../entities/implements/SucursalSchema";
+import { PaqueteriaModel } from "../entities/implements/PaqueteriaSchema";
+import { SimplePackageBranchPriceModel } from "../entities/implements/SimplePackageBranchPriceSchema";
 import { OrderGuideWhatsappService } from "./orderGuideWhatsapp.service";
 import { PackageEscalationConfigService } from "./packageEscalationConfig.service";
 import { calculateLatePickupFee, resolveBranchPickupFeeStart } from "../utils/latePickupFee";
+import { countExternalPickupFines } from "../utils/externalPickupFine";
 import { TrackingFreezeService } from "./trackingFreeze.service";
 import { assertEditableIfNotDeliveredOlderThanFiveDays } from "./deliveryEditGuard";
 import { READY_FOR_PICKUP_STATUS, resolveBranchTransferInitialStatus } from "../utils/branchTransferStatus";
@@ -78,6 +81,7 @@ const getBusinessDayRange = (value: unknown) => {
 };
 
 const isBranchTransferSale = (row: any) => {
+  if (row?.destino_paqueteria) return true;
   const originId = toTrimmed((row?.origen_sucursal as any)?._id ?? row?.origen_sucursal ?? row?.sucursal);
   const destinationId = toTrimmed((row?.destino_sucursal as any)?._id ?? row?.destino_sucursal ?? row?.sucursal);
   return Boolean(originId && destinationId && originId !== destinationId);
@@ -91,6 +95,19 @@ const resolveStorageFeeStartForExternal = (row: any) =>
     : row?.fecha_pedido;
 
 const resolveLatePickupFeeForExternalDelivery = (row: any, pickedUpAt: unknown) => {
+  if (row?.paqueteria && row?.paqueteria_pricing_snapshot) {
+    const snapshot = row.paqueteria_pricing_snapshot;
+    const start = row.pickup_fee_started_at;
+    if (!start) return 0;
+    const elapsedDays = moment.tz(pickedUpAt || new Date(), "America/La_Paz").diff(
+      moment.tz(start, "America/La_Paz"),
+      "days"
+    );
+    return roundCurrency(
+      Math.floor(Math.max(0, elapsedDays) / Math.max(1, Number(snapshot.fine_every_days || 1))) *
+        Math.max(0, Number(snapshot.fine_amount || 0))
+    );
+  }
   if (row?.pricing_version === "package-pricing-v2") {
     if (String(row?.service_origin || "external") !== "external") return 0;
     const snapshot = row?.external_pricing_snapshot;
@@ -100,7 +117,7 @@ const resolveLatePickupFeeForExternalDelivery = (row: any, pickedUpAt: unknown) 
       moment.tz(start, "America/La_Paz"),
       "days"
     );
-    const weeks = Math.max(0, Math.floor(elapsedDays / 7));
+    const weeks = countExternalPickupFines(elapsedDays, row?.pickup_fee_first_after_days);
     const basePrice = roundCurrency(Number(row?.precio_paquete || 0));
     const cappedGross = Math.min(
       Math.max(0, Number(snapshot?.fee_cap || 0)),
@@ -490,6 +507,33 @@ const buildExternalRecord = async (input: any, index = 0): Promise<IVentaExterna
   const paid = normalizePaidStatus(input.esta_pagado);
   const originBranchId = toTrimmed(input.origen_sucursal_id ?? input.origen_sucursal ?? input.sucursal ?? input.id_sucursal);
   const destinationBranchId = toTrimmed(input.destino_sucursal_id ?? input.destino_sucursal ?? originBranchId);
+  const courierRoute: any = Types.ObjectId.isValid(originBranchId) && Types.ObjectId.isValid(destinationBranchId)
+    ? await SimplePackageBranchPriceModel.findOne({ origen_sucursal: originBranchId, destino_tipo: "paqueteria", destino_paqueteria: destinationBranchId }).lean()
+    : null;
+  const courier: any = courierRoute ? await PaqueteriaModel.findOne({ _id: destinationBranchId, activo: { $ne: false }, tipo: { $ne: "externa" } }).lean() : null;
+  if (courierRoute && !courier) throw new Error("La paquetería no está activa");
+  if (courier) {
+    const packageSize = input.package_size === "grande" ? "grande" : "estandar";
+    const routePricing = await PackageEscalationConfigService.getDeliveryPricing({ routeId: String(courierRoute._id), packageCount: Math.max(1, Number(input.batch_package_count || 1)), packageSize, deliverySpaces: Math.max(1, Number(input.delivery_spaces || 1)), escalationSpaces: Math.max(1, Number(input.batch_delivery_spaces || 1)), fallbackRoutePrice: Number(courierRoute.precio || 0) });
+    const fixed = roundCurrency(Number(packageSize === "grande" ? courier.tarifa_grande ?? courier.tarifa_fija ?? 0 : courier.tarifa_pequena ?? courier.tarifa_fija ?? 0));
+    const paid = normalizePaidStatus(input.esta_pagado);
+    const split = resolvePaymentSplit(paid, fixed, input.monto_paga_vendedor, input.monto_paga_comprador);
+    return {
+      paqueteria: courier._id, destino_paqueteria: courier._id, paqueteria_codigo_guia: courier.codigo_guia,
+      paqueteria_pricing_snapshot: { fixed_price: fixed, fine_every_days: courier.multa_cada_dias, fine_amount: courier.monto_multa, monto_para_tupunto: courier.monto_para_tupunto, paga_delivery: courier.paga_delivery, ruta_id: courierRoute._id, tarifa_ruta: routePricing.total },
+      carnet_vendedor: toTrimmed(input.carnet_vendedor ?? "SN"), vendedor: toTrimmed(input.vendedor ?? "Externo"),
+      telefono_vendedor: toTrimmed(input.telefono_vendedor) || undefined, numero_paquete: toNumber(input.numero_paquete, index + 1),
+      comprador: toTrimmed(input.comprador) || undefined, telefono_comprador: toTrimmed(input.telefono_comprador) || undefined,
+      descripcion_paquete: toTrimmed(input.descripcion_paquete ?? "Sin descripcion"), fecha_pedido: normalizeExternalDate(input.fecha_pedido) as unknown as Date,
+      sucursal: toObjectIdOrUndefined(originBranchId), origen_sucursal: toObjectIdOrUndefined(originBranchId), lugar_entrega: courier.nombre,
+      service_origin: "external", package_size: packageSize, precio_paquete: fixed, precio_total: fixed, precio_entre_sucursal: 0, cargo_delivery: 0, costo_delivery: 0,
+      esta_pagado: paid, monto_paga_vendedor: split.montoPagaVendedor, monto_paga_comprador: split.montoPagaComprador,
+      cobros_paqueteria: split.montoPagaVendedor > 0 && normalizeSellerPaymentMethod(input.metodo_pago ?? input.paymentMethod ?? input.seller_payment_method) ? [{ clave: new Types.ObjectId().toHexString(), receptor: "tupunto", pagador: "vendedor", monto: split.montoPagaVendedor, fecha: new Date(), registrado_por: String(input.cobro_registrado_por || "sistema") }] : [],
+      deuda_comprador: split.saldoCobrar, saldo_cobrar: split.saldoCobrar, estado_pedido: "PARA ENVIAR A OTRA SUCURSAL", delivered: false, is_external: true,
+      metodo_pago: split.montoPagaVendedor > 0 ? normalizeSellerPaymentMethod(input.metodo_pago ?? input.paymentMethod ?? input.seller_payment_method) : "",
+      public_tracking_received_at: new Date(),
+    };
+  }
   const branchRoute = await resolveExternalBranchRoutePricing(originBranchId, destinationBranchId);
   const batchPackageCount = Math.max(1, toNumber(input.batch_package_count ?? input.numero_paquetes, 1));
   const requestedDeliverySpaces = Math.max(1, toNumber(input.delivery_spaces ?? 1, 1));
@@ -583,6 +627,7 @@ const buildExternalRecord = async (input: any, index = 0): Promise<IVentaExterna
     estado_pedido: estadoPedido,
     pickup_fee_started_at:
       estadoPedido === READY_FOR_PICKUP_STATUS ? moment().tz("America/La_Paz").toDate() : undefined,
+    pickup_fee_first_after_days: estadoPedido === READY_FOR_PICKUP_STATUS ? 14 : undefined,
     delivered,
     is_external: true,
     hora_entrega_real: delivered
@@ -614,7 +659,7 @@ const registerExternalSale = async (externalSale: any) => {
   const created = await ExternalSaleRepository.registerExternalSale(record);
   await applyExternalMixedIncomeFromRecords([record]);
   const populatedCreated = await ExternalSaleRepository.getExternalSaleByID(String(created._id));
-  void OrderGuideWhatsappService.sendExternalRowsBestEffort([populatedCreated || created])
+  void OrderGuideWhatsappService.sendExternalRowsBestEffort(record.paqueteria ? [] : [populatedCreated || created])
     .then(() => undefined)
     .catch((error) => {
       console.error("[external-service] whatsapp-dispatch:error", {
@@ -651,6 +696,7 @@ const registerExternalSalesByPackages = async (payload: any) => {
       carnet_vendedor: payload?.carnet_vendedor,
       vendedor: payload?.vendedor,
       telefono_vendedor: payload?.telefono_vendedor,
+      cobro_registrado_por: payload?.cobro_registrado_por,
       origen_sucursal_id: originBranchId,
       batch_delivery_spaces: totalDeliverySpaces || Math.max(1, toNumber(pkg?.delivery_spaces ?? 1, 1)),
       batch_package_count: paquetes.length,
@@ -675,7 +721,7 @@ const registerExternalSalesByPackages = async (payload: any) => {
 
   const created = await ExternalSaleRepository.registerExternalSales(toCreate);
   await applyExternalMixedIncomeFromRecords(toCreate);
-  void OrderGuideWhatsappService.sendExternalRowsBestEffort(created)
+  void OrderGuideWhatsappService.sendExternalRowsBestEffort(created.filter((row: any) => !row?.paqueteria))
     .then(() => undefined)
     .catch((error) => {
       console.error("[external-service] whatsapp-dispatch:error", {
@@ -690,6 +736,7 @@ const registerExternalSalesByPackages = async (payload: any) => {
 const deleteExternalSaleByID = async (id: string) => {
   const existing = await ExternalSaleRepository.getExternalSaleByID(id);
   if (!existing) return null;
+  if ((existing as any).paqueteria && ((existing as any).liquidacion_paqueteria?.pagada || (existing as any).cobros_paqueteria?.length)) throw new Error("No se puede eliminar un pedido con cobros o liquidación");
   assertEditableIfNotDeliveredOlderThanFiveDays(existing as any);
   const deleted = await ExternalSaleRepository.deleteExternalSaleByID(id);
   await FinanceStatsAggregateService.markDateDirty(existing.fecha_pedido || new Date());
@@ -704,6 +751,8 @@ const annulExternalSaleByID = async (params: {
 }) => {
   const existing = await ExternalSaleRepository.getExternalSaleByID(params.id);
   if (!existing) return null;
+
+  if ((existing as any).paqueteria && ((existing as any).liquidacion_paqueteria?.pagada || (existing as any).cobros_paqueteria?.length)) throw new Error("No se puede anular un pedido con cobros o liquidación");
 
   const role = String(params.role || "").toLowerCase();
   if (!["admin", "operator", "superadmin"].includes(role)) {
@@ -731,6 +780,21 @@ const annulExternalSaleByID = async (params: {
   const sellerPaymentAmount = roundCurrency(Number(existing.monto_paga_vendedor || 0));
   const branchId = String((existing.sucursal as any)?._id || existing.sucursal || "");
 
+  if (existing.paqueteria) {
+    const annulled = await ExternalSaleRepository.annulExternalSaleByID(params.id, {
+      anulado: true,
+      anulado_en: moment().tz("America/La_Paz").toDate(),
+      anulado_por: params.performedBy,
+      motivo_anulacion: reason,
+    });
+    if (!annulled) throw new Error("El pedido cambió o tiene cobros; actualiza la pantalla");
+    if (sellerPaymentMethod && sellerPaymentAmount > 0) {
+      await adjustExternalSellerIncome({ paymentMethod: sellerPaymentMethod, amountDelta: -sellerPaymentAmount, branchId, date: existing.fecha_pedido });
+    }
+    await FinanceStatsAggregateService.markDateDirty(existing.fecha_pedido || new Date());
+    return annulled;
+  }
+
   if (sellerPaymentMethod && sellerPaymentAmount > 0) {
     await adjustExternalSellerIncome({
       paymentMethod: sellerPaymentMethod,
@@ -750,7 +814,7 @@ const annulExternalSaleByID = async (params: {
   return annulled;
 };
 
-const updateExternalSaleByID = async (id: string, externalSale: any, options?: { actorRole?: string }) => {
+const updateExternalSaleByID = async (id: string, externalSale: any, options?: { actorRole?: string; actorId?: string }) => {
   const existing = await ExternalSaleRepository.getExternalSaleByID(id);
   if (!existing) return null;
   if ((existing as any).anulado === true) {
@@ -758,6 +822,7 @@ const updateExternalSaleByID = async (id: string, externalSale: any, options?: {
   }
   assertEditableIfNotDeliveredOlderThanFiveDays(existing as any);
   const existingDelivered = existing.estado_pedido === "Entregado" || existing.delivered === true;
+  if ((existing as any).paqueteria && existingDelivered && (externalSale.delivered === false || (externalSale.estado_pedido && externalSale.estado_pedido !== "Entregado")) && ((existing as any).liquidacion_paqueteria?.pagada || ((existing as any).cobros_paqueteria || []).some((entry: any) => entry.pagador === "comprador"))) throw new Error("No se puede revertir la entrega con cobros registrados o liquidación pagada");
   const usesPackagePricingV2 = existing.pricing_version === "package-pricing-v2";
 
   const serviceOrigin = (String(existing.service_origin || "external").trim() || "external") as
@@ -768,6 +833,7 @@ const updateExternalSaleByID = async (id: string, externalSale: any, options?: {
     Object.prototype.hasOwnProperty.call(externalSale, "monto_paga_vendedor") ||
     Object.prototype.hasOwnProperty.call(externalSale, "monto_paga_comprador") ||
     Object.prototype.hasOwnProperty.call(externalSale, "metodo_pago");
+  if ((existing as any).paqueteria && ((existing as any).liquidacion_paqueteria?.pagada || (existing as any).cobros_paqueteria?.length) && (paymentEditRequested || Object.prototype.hasOwnProperty.call(externalSale, "precio_paquete") || Object.prototype.hasOwnProperty.call(externalSale, "package_size") || Object.prototype.hasOwnProperty.call(externalSale, "delivery_spaces"))) throw new Error("No se pueden modificar importes de un pedido con cobros registrados");
   const buyerNameEditRequested = Object.prototype.hasOwnProperty.call(externalSale, "comprador");
   const destinationEditRequested =
     Object.prototype.hasOwnProperty.call(externalSale, "destino_sucursal_id") ||
@@ -777,6 +843,10 @@ const updateExternalSaleByID = async (id: string, externalSale: any, options?: {
     Object.prototype.hasOwnProperty.call(externalSale, "origen_sucursal");
   const routeEditRequested = destinationEditRequested || originEditRequested;
   const actorRole = String(options?.actorRole || "").trim().toLowerCase();
+
+  if (existing.destino_paqueteria && routeEditRequested) {
+    throw new Error("No se puede cambiar la ruta de un pedido con destino a paquetería");
+  }
 
   if (routeEditRequested && !ALLOWED_DESTINATION_EDIT_ROLES.has(actorRole)) {
     throw new Error("No tienes permiso para cambiar la ruta de sucursal");
@@ -835,8 +905,15 @@ const updateExternalSaleByID = async (id: string, externalSale: any, options?: {
           ? moment().tz("America/La_Paz").toDate()
           : existing.public_tracking_ready_for_pickup_at)
       : null;
+  const usesCourierPricing = Boolean(existing.paqueteria && existing.paqueteria_pricing_snapshot);
+  if (usesCourierPricing && externalSale.costo_delivery !== undefined) {
+    const payer = (existing.paqueteria_pricing_snapshot as any)?.paga_delivery;
+    const fromCourier = Boolean((existing as any).origen_paqueteria);
+    const isCostMoment = fromCourier ? nextStatus === READY_FOR_PICKUP_STATUS : nextStatus === "En camino";
+    if (payer !== "tupunto" || !isCostMoment) throw new Error("No corresponde registrar el costo de delivery de Tu Punto en este paso");
+  }
   const nextPickupFeeStartedAt =
-    usesPackagePricingV2 && nextStatus === READY_FOR_PICKUP_STATUS
+    (usesPackagePricingV2 || usesCourierPricing) && nextStatus === READY_FOR_PICKUP_STATUS
       ? (existing.estado_pedido === READY_FOR_PICKUP_STATUS && existing.pickup_fee_started_at
           ? existing.pickup_fee_started_at
           : moment().tz("America/La_Paz").toDate())
@@ -952,18 +1029,18 @@ const updateExternalSaleByID = async (id: string, externalSale: any, options?: {
   const sellerPaymentMethod = montoPagaVendedor > 0
     ? normalizeSellerPaymentMethod(externalSale.metodo_pago ?? existing.metodo_pago) || (paymentEditRequested ? "efectivo" : "")
     : "";
-  if (montoPagaVendedor > 0 && !sellerPaymentMethod && !isLegacyMixedWithoutSellerMethod) {
+  if (montoPagaVendedor > 0 && !sellerPaymentMethod && !isLegacyMixedWithoutSellerMethod && !(usesCourierPricing && !paymentEditRequested)) {
     throw new Error("Debe seleccionar si el pago del vendedor sera efectivo o QR");
   }
   const deliveryPayment =
-    serviceOrigin === "external" || serviceOrigin === "simple_package"
+    !existing.destino_paqueteria && (serviceOrigin === "external" || serviceOrigin === "simple_package")
       ? resolveExternalDeliveryPayment({
           delivered,
-          buyerAmount: finalBuyerDebtAmount,
+          buyerAmount: existing.paqueteria && (existing as any).liquidacion_paqueteria?.pagada ? latePickupFeeToApply : finalBuyerDebtAmount,
           paymentType: externalSale.tipo_de_pago ?? existing.tipo_de_pago,
           subtotalQr: externalSale.subtotal_qr ?? existing.subtotal_qr,
           subtotalEfectivo:
-            latePickupFeeToApply > 0
+            latePickupFeeToApply > 0 && !(existing.paqueteria && (existing as any).liquidacion_paqueteria?.pagada)
               ? roundCurrency(toNumber(externalSale.subtotal_efectivo ?? existing.subtotal_efectivo, 0) + latePickupFeeToApply)
               : externalSale.subtotal_efectivo ?? existing.subtotal_efectivo,
         })
@@ -996,8 +1073,32 @@ const updateExternalSaleByID = async (id: string, externalSale: any, options?: {
     is_external: true,
     service_origin: serviceOrigin,
     public_tracking_ready_for_pickup_at: nextReadyAt,
-    ...(usesPackagePricingV2 ? { pickup_fee_started_at: nextPickupFeeStartedAt } : {}),
+    ...((usesPackagePricingV2 || usesCourierPricing) ? { pickup_fee_started_at: nextPickupFeeStartedAt } : {}),
+    ...(usesPackagePricingV2 && serviceOrigin === "external" && !usesCourierPricing && nextStatus === READY_FOR_PICKUP_STATUS
+      ? { pickup_fee_first_after_days: existing.estado_pedido === READY_FOR_PICKUP_STATUS && existing.pickup_fee_started_at
+          ? existing.pickup_fee_first_after_days
+          : 14 }
+      : {}),
   };
+
+  if (existing.paqueteria && (existing as any).liquidacion_paqueteria?.pagada === true && delivered && !existingDelivered && latePickupFeeToApply > 0) {
+    updatePayload.ajuste_multa = { monto: latePickupFeeToApply, pagada: false };
+    if (!existing.destino_paqueteria && deliveryPayment.tipoDePago) {
+      const collections: any[] = Array.isArray((existing as any).cobros_paqueteria) ? (existing as any).cobros_paqueteria.map((entry: any) => typeof entry.toObject === "function" ? entry.toObject() : entry) : [];
+      collections.push({ clave: new Types.ObjectId().toHexString(), receptor: "tupunto", pagador: "comprador", monto: latePickupFeeToApply, fecha: new Date(), registrado_por: String(options?.actorId || "sistema"), concepto: "multa_posterior" });
+      updatePayload.cobros_paqueteria = collections;
+    }
+  }
+
+  if (existing.paqueteria && delivered && !existingDelivered && (existing as any).liquidacion_paqueteria?.pagada !== true) {
+    const collections: any[] = Array.isArray((existing as any).cobros_paqueteria) ? (existing as any).cobros_paqueteria.map((entry: any) => typeof entry.toObject === "function" ? entry.toObject() : entry) : [];
+    const alreadyCollected = roundCurrency(collections.filter((entry) => entry.pagador === "comprador").reduce((sum, entry) => sum + Number(entry.monto || 0), 0));
+    const remaining = roundCurrency(Math.max(0, finalMontoPagaComprador - alreadyCollected));
+    if (remaining > 0 && deliveryPayment.tipoDePago) {
+      collections.push({ clave: new Types.ObjectId().toHexString(), receptor: "tupunto", pagador: "comprador", monto: remaining, fecha: new Date(), registrado_por: String(options?.actorId || "sistema") });
+      updatePayload.cobros_paqueteria = collections;
+    }
+  }
 
   if (serviceOrigin === "simple_package" || serviceOrigin === "external") {
     updatePayload.precio_entre_sucursal = branchRoutePrice;
@@ -1070,9 +1171,10 @@ const updateExternalSaleByID = async (id: string, externalSale: any, options?: {
 
   const previousSellerMethod = normalizeSellerPaymentMethod(existing.metodo_pago);
   const previousSellerAmount = roundCurrency(Number(existing.monto_paga_vendedor || 0));
-  const updated = await ExternalSaleRepository.updateExternalSaleByID(id, updatePayload);
+  const updated = await ExternalSaleRepository.updateExternalSaleByID(id, updatePayload, existing.paqueteria ? (existing as any).liquidacion_revision ?? null : undefined);
+  if (!updated && existing.paqueteria) throw new Error("El pedido cambió; actualiza la pantalla e inténtalo nuevamente");
 
-  if (updated && status === READY_FOR_PICKUP_STATUS && status !== existing.estado_pedido && !existing.public_tracking_ready_for_pickup_whatsapp_sent_at) {
+  if (updated && !existing.destino_paqueteria && status === READY_FOR_PICKUP_STATUS && status !== existing.estado_pedido && !existing.public_tracking_ready_for_pickup_whatsapp_sent_at) {
     try {
       await OrderGuideWhatsappService.sendPickupReadyMessage(updated);
       await ExternalSaleRepository.updateExternalSaleByID(id, {
