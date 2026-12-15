@@ -203,6 +203,35 @@ const clearDeliveredReservationIndicators = async (pedido: any) => {
   }
 };
 
+const expireOrder = async (catalogOrderId: string) => {
+  const id = text(catalogOrderId);
+  if (!id) throw new Error("orderId es requerido");
+  const cutoff = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+  const pedido = await PedidoModel.findOneAndUpdate(
+    {
+      catalog_order_id: id,
+      origen_pedido: "catalogo",
+      catalog_stock_status: "reserved",
+      fecha_pedido: { $lte: cutoff },
+      estado_pedido: { $nin: ["Entregado", "Rechazado", "Cancelado", "No entregado"] },
+      $or: [{ catalog_operation_lock: { $exists: false } }, { catalog_operation_lock: "expiration" }]
+    },
+    { $set: { catalog_operation_lock: "expiration" } },
+    { new: true }
+  );
+  if (!pedido) {
+    const existing = await PedidoModel.findOne({ catalog_order_id: id }).lean();
+    if (!existing) return { status: "missing" as const, stockItems: [] };
+    if (existing.estado_pedido === "Entregado") return { status: "delivered" as const, stockItems: [] };
+    return { status: "pending" as const, stockItems: [] };
+  }
+  const items = (pedido as any).catalog_stock_items;
+  if (!Array.isArray(items) || !items.length) throw new Error("La reserva no tiene detalle de stock; requiere revision");
+  const stockItems = await restoreReservedStock(id, items);
+  await PedidoModel.deleteOne({ _id: pedido._id, catalog_operation_lock: "expiration" });
+  return { status: "expired" as const, stockItems };
+};
+
 const createOrder = async (payload: CatalogOrderPayload) => {
   const orderId = text(payload?.orderId);
   if (!orderId) throw new Error("orderId es requerido");
@@ -222,9 +251,13 @@ const createOrder = async (payload: CatalogOrderPayload) => {
   if (invalidSeller) throw new Error("El pedido contiene un vendedor no valido");
 
   const branchId = text(payload.delivery?.internalBranchId);
+  if (payload.delivery?.method !== "PICKUP" || !Types.ObjectId.isValid(branchId)) {
+    throw new Error("Se requiere una sucursal valida para el recojo");
+  }
   const pickupBranch = Types.ObjectId.isValid(branchId)
     ? await SucursalModel.findById(branchId).select("nombre").lean()
     : null;
+  if (!pickupBranch) throw new Error("Sucursal de recojo no encontrada");
   const destination =
     payload.delivery?.method === "PICKUP"
       ? text((pickupBranch as any)?.nombre) || "Retiro en sucursal"
@@ -414,6 +447,15 @@ const rejectOrder = async (shippingId: string, reason: string, rejectedBy: strin
   if ((pedido as any).origen_pedido !== "catalogo" || !(pedido as any).catalog_order_id) {
     throw new Error("Solo se pueden rechazar pedidos originados en el catalogo");
   }
+  const operationLock = new Types.ObjectId().toString();
+  if (pedido.estado_pedido === "Entregado") throw new Error("El pedido ya fue entregado");
+  const locked = await PedidoModel.updateOne(
+    { _id: pedido._id, estado_pedido: pedido.estado_pedido, catalog_operation_lock: { $exists: false } },
+    { $set: { catalog_operation_lock: operationLock } }
+  );
+  if (!locked.modifiedCount) throw new Error("El pedido esta siendo procesado. Intenta nuevamente.");
+  let releaseLock = true;
+  try {
   if (pedido.estado_pedido === "Rechazado") {
     if ((pedido as any).catalog_status_sync !== "synced") {
       try {
@@ -435,6 +477,7 @@ const rejectOrder = async (shippingId: string, reason: string, rejectedBy: strin
   }
 
   if ((pedido as any).catalog_stock_status === "reserved") {
+    releaseLock = false;
     const restoredItems = await restoreReservedStock(
       String((pedido as any).catalog_order_id),
       Array.isArray((pedido as any).catalog_stock_items) ? (pedido as any).catalog_stock_items : []
@@ -469,6 +512,7 @@ const rejectOrder = async (shippingId: string, reason: string, rejectedBy: strin
   (pedido as any).rechazado_por = rejectedBy;
   (pedido as any).catalog_status_sync = "pending";
   await pedido.save();
+  releaseLock = true;
 
   try {
     await notifyCatalogRejected(
@@ -484,10 +528,17 @@ const rejectOrder = async (shippingId: string, reason: string, rejectedBy: strin
   }
   await pedido.save();
   return pedido;
+  } finally {
+    if (releaseLock) await PedidoModel.updateOne(
+      { _id: pedido._id, catalog_operation_lock: operationLock },
+      { $unset: { catalog_operation_lock: 1 } }
+    );
+  }
 };
 
 export const CatalogOrderIntegrationService = {
   createOrder,
+  expireOrder,
   rejectOrder,
   syncOrderStatus,
   clearDeliveredReservationIndicators
