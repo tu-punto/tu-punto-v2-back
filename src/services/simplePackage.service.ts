@@ -756,6 +756,16 @@ const updateSimplePackageByID = async (params: {
   }
 
   const isPrivileged = role === "admin" || role === "operator" || role === "superadmin";
+  const payloadKeys = Object.keys(params.payload || {});
+  const isPaymentOnlyEdit = isPrivileged &&
+    payloadKeys.length > 0 &&
+    payloadKeys.every((key) => key === "esta_pagado" || key === "metodo_pago");
+  if (isPaymentOnlyEdit) {
+    return await SimplePackageRepository.updateSimplePackageByID(params.id, {
+      esta_pagado: "no",
+      metodo_pago: normalizePaymentMethod(params.payload?.metodo_pago ?? existing.metodo_pago),
+    });
+  }
   const seller = await resolveSeller(existingSellerId);
   const nextOriginBranchId = toTrimmed(
     params.payload?.origen_sucursal_id ??
