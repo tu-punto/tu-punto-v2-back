@@ -766,6 +766,38 @@ const updateSimplePackageByID = async (params: {
       metodo_pago: normalizePaymentMethod(params.payload?.metodo_pago ?? existing.metodo_pago),
     });
   }
+  const finishUpdate = async (updatePayload: Partial<IVentaExterna>) => {
+    const updated = await SimplePackageRepository.updateSimplePackageByID(params.id, updatePayload);
+    if (!updated || String((updated as any)?.estado_pedido || "").trim() !== "Entregado") return updated;
+
+    const previousApplied = roundCurrency(Number((existing as any)?.seller_balance_applied_amount || 0));
+    const nextApplied = roundCurrency(Number((updated as any)?.amortizacion_vendedor || 0));
+    const delta = roundCurrency(nextApplied - previousApplied);
+    if (delta !== 0) await adjustSellerSaldoPendiente(existingSellerId, delta);
+    return await SimplePackageRepository.updateSimplePackageByID(params.id, {
+      seller_balance_applied: nextApplied > 0,
+      seller_balance_applied_amount: nextApplied,
+      deposito_realizado: false,
+    });
+  };
+  const isDebtOnlyUpdate = isPrivileged && payloadKeys.length > 0 &&
+    payloadKeys.every((key) => key === "deuda_comprador" || key === "amortizacion_vendedor") &&
+    (params.payload?.deuda_comprador != null || params.payload?.amortizacion_vendedor != null);
+  if (isDebtOnlyUpdate) {
+    const total = roundCurrency(Math.max(0, Number(existing.precio_total ??
+      (Number(existing.precio_paquete || 0) + Number(existing.precio_entre_sucursal || (existing as any).cargo_delivery || 0)))));
+    const buyerDebt = params.payload.deuda_comprador != null
+      ? roundCurrency(Math.max(0, Math.min(total, toNumber(params.payload.deuda_comprador, 0))))
+      : roundCurrency(total - Math.max(0, Math.min(total, toNumber(params.payload.amortizacion_vendedor, 0))));
+    const sellerDebt = roundCurrency(total - buyerDebt);
+    return await finishUpdate({
+      amortizacion_vendedor: sellerDebt,
+      deuda_comprador: buyerDebt,
+      monto_paga_vendedor: sellerDebt,
+      monto_paga_comprador: buyerDebt,
+      saldo_cobrar: roundCurrency(buyerDebt + Number(existing.saldo_por_paquete || 0)),
+    });
+  }
   const seller = await resolveSeller(existingSellerId);
   const nextOriginBranchId = toTrimmed(
     params.payload?.origen_sucursal_id ??
@@ -977,27 +1009,7 @@ const updateSimplePackageByID = async (params: {
     delete (updatePayload as any).lugar_entrega;
   }
 
-  const updated = await SimplePackageRepository.updateSimplePackageByID(params.id, updatePayload);
-  if (!updated) return updated;
-
-  const delivered = String((updated as any)?.estado_pedido || "").trim() === "Entregado";
-  if (!delivered) {
-    return updated;
-  }
-
-  const previousApplied = roundCurrency(Number((existing as any)?.seller_balance_applied_amount || 0));
-  const nextApplied = roundCurrency(Number((updated as any)?.amortizacion_vendedor || 0));
-  const delta = roundCurrency(nextApplied - previousApplied);
-
-  if (delta !== 0) {
-    await adjustSellerSaldoPendiente(existingSellerId, delta);
-  }
-
-  return await SimplePackageRepository.updateSimplePackageByID(params.id, {
-    seller_balance_applied: nextApplied > 0,
-    seller_balance_applied_amount: nextApplied,
-    deposito_realizado: false,
-  });
+  return await finishUpdate(updatePayload);
 };
 
 const deleteSimplePackageByID = async (params: {

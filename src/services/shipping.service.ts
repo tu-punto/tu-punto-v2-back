@@ -1391,7 +1391,6 @@ const registerSaleToShipping = async (
   const shipping = await ShippingRepository.findById(shippingId);
   if (!shipping)
     throw new Error(`Shipping with id ${shippingId} doesn't exist`);
-
   const payload = {
     ...saleWithoutShippingId,
     id_pedido: shipping._id,
@@ -1417,6 +1416,15 @@ const updateShipping = async (
   const shipping = await ShippingRepository.findById(shippingId);
   if (!shipping)
     throw new Error(`Shipping with id ${shippingId} doesn't exist`);
+  const catalogOperationLock = (shipping as any).origen_pedido === "catalogo" ? new Types.ObjectId().toString() : null;
+  if (catalogOperationLock) {
+    const locked = await PedidoModel.updateOne(
+      { _id: shippingId, estado_pedido: shipping.estado_pedido, catalog_operation_lock: { $exists: false } },
+      { $set: { catalog_operation_lock: catalogOperationLock } }
+    );
+    if (!locked.modifiedCount) throw new Error("El pedido esta siendo procesado. Intenta nuevamente.");
+  }
+  try {
   assertEditableIfNotDeliveredOlderThanFiveDays(shipping as any);
   if (
     (shipping as any)?.origen_pedido === "catalogo" &&
@@ -1819,6 +1827,12 @@ const updateShipping = async (
   await FinanceStatsAggregateService.markDateDirty((shipping as any)?.fecha_pedido || (resShip as any)?.fecha_pedido || new Date());
 
   return resShip;
+  } finally {
+    if (catalogOperationLock) await PedidoModel.updateOne(
+      { _id: shippingId, catalog_operation_lock: catalogOperationLock },
+      { $unset: { catalog_operation_lock: 1 } }
+    );
+  }
 };
 
 const getShippingsBySellerService = async (sellerId: string) => {

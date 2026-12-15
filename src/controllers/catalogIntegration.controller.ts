@@ -28,3 +28,11 @@ export const createCatalogOrder = async (req: Request, res: Response) => {
     return res.status(400).json({ success: false, message: error?.message || "Pedido invalido" });
   }
 };
+
+export const expireCatalogOrder = async (req: Request, res: Response) => {
+  try {
+    return res.json(await CatalogOrderIntegrationService.expireOrder(req.params.id));
+  } catch (error: any) {
+    return res.status(500).json({ success: false, message: error?.message || "No se pudo anular la reserva" });
+  }
+};

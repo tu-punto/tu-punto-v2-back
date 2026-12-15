@@ -97,6 +97,7 @@ const PedidoSchema = new Schema({
     type: String,
     default: ""
   },
+  catalog_operation_lock: { type: String, required: false },
   catalog_stock_status: {
     type: String,
     enum: ["pending", "reserved", "restored"],
