@@ -434,6 +434,7 @@ const getSalesByShippingId = async (pedidoId: string) => {
     id_pedido: pedidoId,
     id_producto: sale.producto._id,
     id_sucursal: sale.sucursal,
+    quien_paga_delivery: sale.quien_paga_delivery,
     pricingPromotion: (sale as any).pricingPromotion || null,
     promoAccepted: Boolean((sale as any).promoAccepted),
     promoLabel: (sale as any).promoLabel || null,

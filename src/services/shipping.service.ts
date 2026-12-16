@@ -1319,6 +1319,8 @@ const actualizarSaldoVendedor = async (
     id_pedido?: string;
     subtotal: number;
     pagado_al_vendedor: boolean;
+    quien_paga_delivery?: string;
+    cargo_delivery?: number;
   }[]
 ) => {
 
@@ -1352,7 +1354,9 @@ const actualizarSaldoVendedor = async (
 
     if (!pedidosProcesados.has(id_pedido.toString())) {
       const adelanto = pedido.adelanto_cliente || 0;
-      const delivery = pedido.cargo_delivery || 0;
+      const delivery = venta.quien_paga_delivery === "vendedor"
+        ? Number(venta.cargo_delivery ?? pedido.cargo_delivery ?? 0)
+        : 0;
       saldoPendiente -= adelanto;
       saldoPendiente -= delivery;
       pedidosProcesados.add(id_pedido.toString());
@@ -1664,6 +1668,8 @@ const updateShipping = async (
           id_pedido: sale.id_pedido || shippingId,
           subtotal: (newData.pagado_al_vendedor ?? (shipping as any).pagado_al_vendedor) ? 0 : subtotal,
           pagado_al_vendedor: !!(newData.pagado_al_vendedor ?? (shipping as any).pagado_al_vendedor),
+          quien_paga_delivery: String(newData.quien_paga_delivery ?? sale.quien_paga_delivery ?? "comprador").toLowerCase(),
+          cargo_delivery: Number(newData.cargo_delivery ?? (shipping as any).cargo_delivery ?? 0),
         });
       });
 
@@ -1875,6 +1881,11 @@ const deleteShippingById = async (id: string, auditActor?: InventoryAuditActor) 
   if (!pedido) throw new Error("Pedido no encontrado");
   assertEditableIfNotDeliveredOlderThanFiveDays(pedido as any);
 
+  if ((pedido as any).origen_pedido === "catalogo" && (pedido as any).catalog_order_id) {
+    await CatalogOrderIntegrationService.rejectOrder(id, "Entrega eliminada desde Tu Punto", String(auditActor?.userId || ""));
+    return { success: true };
+  }
+
   if (pedido.venta && pedido.venta.length > 0) {
     for (const ventaId of pedido.venta) {
       await SaleService.deleteSaleById(String(ventaId), undefined, auditActor);
@@ -1943,7 +1954,8 @@ const processSalesForShipping = async (
         utilidad: venta.utilidad,
         id_pedido: shippingId,
         subtotal: pedido.pagado_al_vendedor ? 0 : subtotal,
-        pagado_al_vendedor: pedido.pagado_al_vendedor
+        pagado_al_vendedor: pedido.pagado_al_vendedor,
+        quien_paga_delivery: String(sale.quien_paga_delivery || "comprador").toLowerCase(),
       });
     }
   }

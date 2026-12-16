@@ -85,7 +85,7 @@ const buildSnapshot = async () => {
     esTemporal: { $ne: true },
     id_vendedor: { $in: Array.from(eligibleSellerIds) }
   })
-    .select("nombre_producto id_categoria id_vendedor sucursales updatedAt")
+    .select("nombre_producto id_categoria id_vendedor sucursales updatedAt catalog_group_primary")
     .lean();
   const activePromotions = await ProductPromotionModel.find({
     estado: "active",
@@ -133,6 +133,7 @@ const buildSnapshot = async () => {
             : null;
           variantsByKey.set(variantKey, {
             internalVariantKey: variantKey,
+            internalProductId: productId,
             name: Object.values(variants).filter(Boolean).join(" / ") || product.nombre_producto,
             attributes: variants,
             price: catalogPromotionSnapshot?.effectivePrice ?? Math.max(0, Number(combination?.precio || 0)),
@@ -186,12 +187,23 @@ const buildSnapshot = async () => {
 
     exportedProducts.push({
       internalProductId: productId,
+      groupPrimaryId: product.catalog_group_primary ? String(product.catalog_group_primary) : productId,
       internalSellerId: String(product.id_vendedor),
       internalCategoryId: String(product.id_categoria),
       name: product.nombre_producto,
       updatedAt: product.updatedAt || null,
       variants
     });
+  }
+
+  const groupedProducts = new Map<string, any>();
+  for (const product of exportedProducts) {
+    const groupId = product.groupPrimaryId;
+    if (!groupedProducts.has(groupId)) {
+      const primary = exportedProducts.find((item) => item.internalProductId === groupId);
+      groupedProducts.set(groupId, { ...(primary || product), internalProductId: groupId, variants: [] });
+    }
+    groupedProducts.get(groupId).variants.push(...product.variants);
   }
 
   const [categories, branches] = await Promise.all([
@@ -233,7 +245,7 @@ const buildSnapshot = async () => {
       city: toStringValue(branch.ciudad) || "Bolivia",
       phone: toStringValue(branch.telefono) || null
     })),
-    products: exportedProducts
+    products: Array.from(groupedProducts.values())
   };
 };
 

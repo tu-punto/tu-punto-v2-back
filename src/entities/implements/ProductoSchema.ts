@@ -76,6 +76,7 @@ const ProductoSchema = new Schema({
   venta: [{ type: mongoose.Schema.Types.ObjectId, ref: 'Venta' }],
   ingreso: [{ type: mongoose.Schema.Types.ObjectId, ref: 'Ingreso' }],
   esTemporal: { type: Boolean, default: false },
+  catalog_group_primary: { type: Schema.Types.ObjectId, ref: 'Producto' },
   group: { type: mongoose.Schema.Types.ObjectId, ref: 'Group' },
   groupId: { type: Number },
   sucursales: [SucursalProductoSchema],

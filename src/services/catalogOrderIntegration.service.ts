@@ -527,6 +527,9 @@ const rejectOrder = async (shippingId: string, reason: string, rejectedBy: strin
   }
 
   if ((pedido as any).catalog_stock_status === "reserved") {
+    if (!Array.isArray((pedido as any).catalog_stock_items) || !(pedido as any).catalog_stock_items.length) {
+      throw new Error("La reserva no tiene detalle de stock; requiere revision");
+    }
     releaseLock = false;
     const restoredItems = await restoreReservedStock(
       String((pedido as any).catalog_order_id),

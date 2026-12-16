@@ -50,6 +50,9 @@ export const registerBoxCloseController = async (req: Request, res: Response) =>
     });
   } catch (error) {
     console.error(error);
+    if (error instanceof Error && error.message.startsWith("Selecciona el metodo de pago")) {
+      return res.status(400).json({ error: error.message });
+    }
     res.status(500).json({ error: "Internal Server Error" });
   }
 };
