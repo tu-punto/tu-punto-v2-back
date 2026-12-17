@@ -21,6 +21,7 @@ export const createCatalogOrder = async (req: Request, res: Response) => {
     return res.status(201).json({
       success: true,
       orderId: order._id,
+      publicCode: (order as any).numero_guia,
       catalogStatus: "READY_FOR_PICKUP",
       stockItems: (order as any).catalog_stock_items || []
     });

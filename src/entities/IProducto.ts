@@ -62,6 +62,8 @@ export interface IProducto {
   group: Types.ObjectId;
   sucursales: ISucursalProducto[];
   esTemporal?: boolean;
+  catalog_group_primary?: Types.ObjectId;
+  catalog_group_pending_lock?: string;
   
   qrCode?: string;          
   qrImagePath?: string;     

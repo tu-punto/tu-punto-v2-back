@@ -2,6 +2,11 @@ import { Types } from "mongoose";
 import { PedidoModel } from "../entities/implements/PedidoSchema";
 import { ProductoModel } from "../entities/implements/ProductoSchema";
 import { SucursalModel } from "../entities/implements/SucursalSchema";
+import { VendedorModel } from "../entities/implements/VendedorSchema";
+import { CounterModel } from "../entities/implements/CounterSchema";
+import { VentaModel } from "../entities/implements/VentaSchema";
+import { SaleRepository } from "../repositories/sale.repository";
+import { canAccessSellerProductInfoByCommission } from "../utils";
 import { createVariantKey } from "../utils/variantKey";
 import { InventoryAuditService } from "./inventoryAudit.service";
 
@@ -95,6 +100,9 @@ const reserveItemStock = async (
 
   const product = await ProductoModel.findById(productId).lean();
   if (!product) throw new Error(`Producto no encontrado: ${text(item.name)}`);
+  if (String((product as any).id_vendedor) !== text(item.internalSellerId)) {
+    throw new Error(`El vendedor no corresponde al producto: ${text(item.name)}`);
+  }
   const found = findCombination(product, variantKey, preferredBranchId, quantity);
   if (!found) throw new Error(`Variante no encontrada: ${text(item.name)}`);
   const selectedCombination =
@@ -177,6 +185,16 @@ const restoreReservedStock = async (orderId: string, items: ReservedStockItem[])
   return restoredItems;
 };
 
+// El stock se gestiona por la reserva de catálogo, no mediante la eliminación normal de ventas.
+const removeCatalogSales = async (pedidoId: any) => {
+  const sales = await VentaModel.find({ pedido: pedidoId }).select("_id vendedor").lean();
+  const ids = sales.map((sale: any) => sale._id);
+  if (!ids.length) return;
+  await VendedorModel.updateMany({ venta: { $in: ids } }, { $pull: { venta: { $in: ids } } });
+  await PedidoModel.updateOne({ _id: pedidoId }, { $pull: { venta: { $in: ids } } });
+  await VentaModel.deleteMany({ _id: { $in: ids }, pedido: pedidoId });
+};
+
 const clearDeliveredReservationIndicators = async (pedido: any) => {
   const orderId = text(pedido?.catalog_order_id);
   const items = Array.isArray(pedido?.catalog_stock_items) ? pedido.catalog_stock_items : [];
@@ -228,6 +246,7 @@ const expireOrder = async (catalogOrderId: string) => {
   const items = (pedido as any).catalog_stock_items;
   if (!Array.isArray(items) || !items.length) throw new Error("La reserva no tiene detalle de stock; requiere revision");
   const stockItems = await restoreReservedStock(id, items);
+  await removeCatalogSales(pedido._id);
   await PedidoModel.deleteOne({ _id: pedido._id, catalog_operation_lock: "expiration" });
   return { status: "expired" as const, stockItems };
 };
@@ -250,6 +269,13 @@ const createOrder = async (payload: CatalogOrderPayload) => {
   );
   if (invalidSeller) throw new Error("El pedido contiene un vendedor no valido");
 
+  const sellers = await VendedorModel.find({ _id: { $in: payload.items.map((item) => item.internalSellerId) } })
+    .select("comision_porcentual comision_fija fecha_vigencia").lean();
+  const eligible = new Set(sellers.filter((seller: any) => canAccessSellerProductInfoByCommission(seller)).map((seller: any) => String(seller._id)));
+  if (payload.items.some((item) => !eligible.has(text(item.internalSellerId)))) {
+    throw new Error("Uno de los vendedores ya no esta habilitado para el catalogo");
+  }
+
   const branchId = text(payload.delivery?.internalBranchId);
   if (payload.delivery?.method !== "PICKUP" || !Types.ObjectId.isValid(branchId)) {
     throw new Error("Se requiere una sucursal valida para el recojo");
@@ -258,6 +284,15 @@ const createOrder = async (payload: CatalogOrderPayload) => {
     ? await SucursalModel.findById(branchId).select("nombre").lean()
     : null;
   if (!pickupBranch) throw new Error("Sucursal de recojo no encontrada");
+  const counter = await CounterModel.findOneAndUpdate(
+    { key: "catalog_order_guide" }, { $inc: { value: 1 } },
+    { new: true, upsert: true, setDefaultsOnInsert: true }
+  ).lean();
+  const sequence = Number(counter?.value || 0);
+  if (!Number.isSafeInteger(sequence) || sequence < 1 || sequence > 99999) {
+    throw new Error("La numeracion de pedidos de catalogo alcanzo su limite");
+  }
+  const catalogGuide = `C-${String(sequence).padStart(5, "0")}-0`;
   const destination =
     payload.delivery?.method === "PICKUP"
       ? text((pickupBranch as any)?.nombre) || "Retiro en sucursal"
@@ -292,25 +327,38 @@ const createOrder = async (payload: CatalogOrderPayload) => {
     subtotal_efectivo: 0,
     origen_pedido: "catalogo",
     catalog_order_id: orderId,
+    numero_guia: catalogGuide,
     catalog_status_sync: "synced",
-    catalog_stock_status: "pending",
-    productos_temporales: payload.items.map((item) => ({
-      producto: text(item.name) || "Producto catalogo",
-      cantidad: Math.max(1, Number(item.quantity) || 1),
-      precio_unitario: Math.max(0, Number(item.unitPrice) || 0),
-      utilidad: 0,
-      id_vendedor: new Types.ObjectId(text(item.internalSellerId))
-    }))
+    catalog_stock_status: "pending"
   });
 
   const reservedItems: ReservedStockItem[] = [];
+  let reservationCommitted = false;
   try {
     for (const item of payload.items) {
-      reservedItems.push(await reserveItemStock(orderId, item, branchId || undefined));
+      const reserved = await reserveItemStock(orderId, item, branchId || undefined);
+      reservedItems.push(reserved);
+      const sale = await SaleRepository.registerSale({
+        producto: new Types.ObjectId(reserved.internalProductId),
+        pedido: order._id,
+        vendedor: new Types.ObjectId(item.internalSellerId),
+        sucursal: new Types.ObjectId(branchId),
+        cantidad: reserved.quantity,
+        precio_unitario: Math.max(0, Number(item.unitPrice) || 0),
+        precio_original: Math.max(0, Number(item.unitPrice) || 0),
+        utilidad: 0,
+        deposito_realizado: false,
+        nombre_variante: reserved.variantLabelSnapshot || "",
+        variantes: reserved.variantAttributesSnapshot,
+        variantKey: reserved.internalVariantKey
+      } as any);
+      await PedidoModel.updateOne({ _id: order._id }, { $addToSet: { venta: sale._id } });
+      await VendedorModel.updateOne({ _id: item.internalSellerId }, { $addToSet: { venta: sale._id } });
     }
     (order as any).catalog_stock_items = reservedItems;
     (order as any).catalog_stock_status = "reserved";
     await order.save();
+    reservationCommitted = true;
     await InventoryAuditService.recordEventSafe({
       eventType: "catalog_stock_reserved",
       sourceModule: "catalog.order.reserve",
@@ -338,7 +386,9 @@ const createOrder = async (payload: CatalogOrderPayload) => {
     await syncOrderStatus(order);
     return order;
   } catch (error) {
+    if (reservationCommitted) throw error;
     await restoreReservedStock(orderId, reservedItems);
+    await removeCatalogSales(order._id);
     await PedidoModel.deleteOne({ _id: order._id, catalog_stock_status: "pending" });
     throw error;
   }
@@ -477,6 +527,9 @@ const rejectOrder = async (shippingId: string, reason: string, rejectedBy: strin
   }
 
   if ((pedido as any).catalog_stock_status === "reserved") {
+    if (!Array.isArray((pedido as any).catalog_stock_items) || !(pedido as any).catalog_stock_items.length) {
+      throw new Error("La reserva no tiene detalle de stock; requiere revision");
+    }
     releaseLock = false;
     const restoredItems = await restoreReservedStock(
       String((pedido as any).catalog_order_id),
@@ -507,6 +560,8 @@ const rejectOrder = async (shippingId: string, reason: string, rejectedBy: strin
     });
   }
   pedido.estado_pedido = "Rechazado";
+  await removeCatalogSales(pedido._id);
+  (pedido as any).venta = [];
   (pedido as any).motivo_rechazo = text(reason) || "Pedido rechazado por Tu Punto";
   (pedido as any).rechazado_en = new Date();
   (pedido as any).rechazado_por = rejectedBy;

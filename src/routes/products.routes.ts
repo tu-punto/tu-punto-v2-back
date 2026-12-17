@@ -2,8 +2,35 @@ import { Router } from "express";
 import { ProductController } from "../controllers/product.controller";
 import { requireAuth, requireRole, requireSellerOwnership } from "../middlewares/auth.middleware";
 import { uploadVariantImages } from "../middlewares/upload.middleware";
+import { ProductMergePreviewService } from "../services/productMergePreview.service";
 
 const productRouter = Router();
+
+productRouter.post("/merge/preview", requireAuth, requireRole("admin", "operator", "superadmin"), async (req, res) => {
+  try {
+    const { primaryId, productIds } = req.body || {};
+    if (typeof primaryId !== "string" || !Array.isArray(productIds)) {
+      return res.status(400).json({ success: false, message: "Selecciona los productos a revisar" });
+    }
+    const preview = await ProductMergePreviewService.preview(primaryId, productIds);
+    return res.json({ success: true, preview });
+  } catch (error) {
+    return res.status(400).json({ success: false, message: error instanceof Error ? error.message : "No se pudo revisar la unión" });
+  }
+});
+
+productRouter.post("/merge/link", requireAuth, requireRole("admin", "operator", "superadmin"), async (_req, res) => {
+  return res.status(409).json({ success: false, message: "La unión todavía no está disponible mientras se completa la recuperación ante fallos" });
+});
+
+productRouter.post("/merge/recover", requireAuth, requireRole("admin", "operator", "superadmin"), async (req, res) => {
+  try {
+    await ProductMergePreviewService.recover(String(req.body?.primaryId || ""));
+    return res.json({ success: true });
+  } catch (error) {
+    return res.status(400).json({ success: false, message: error instanceof Error ? error.message : "No se pudo sincronizar" });
+  }
+});
 
 // GET
 productRouter.get("/", ProductController.getProduct);

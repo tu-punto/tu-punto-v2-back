@@ -199,6 +199,17 @@ const upsertOperationInBoxClose = async (boxClose: any, operation: any) => {
 };
 
 const registerBoxClose = async (boxClose: any) => {
+  const operations = Array.isArray(boxClose?.operaciones_adicionales) ? boxClose.operaciones_adicionales : [];
+  const branchId = String(boxClose?.id_sucursal || "").trim();
+  const pending = branchId ? await BoxClosePendingOperationRepository.findPendingByBranchAndBusinessDate(
+    branchId, buildBusinessDate(boxClose?.closed_at || new Date())
+  ) : [];
+  const allOperations = [...operations, ...pending.map((row: any) => row.operation).filter((op: any) =>
+    !op?.source_key || !operationExists(operations, String(op.source_key))
+  )];
+  if (allOperations.some((op: any) => !["efectivo", "qr"].includes(op?.metodo))) {
+    throw new Error("Selecciona el metodo de pago de todas las acciones adicionales antes de cerrar la caja");
+  }
   const created = await BoxCloseRepository.registerBoxClose(boxClose);
   await AdelantoTuPuntoService.assignToBoxClose(created);
   const advanceTotals = await AdelantoTuPuntoService.getTotalsForBoxClose(created._id);
@@ -276,7 +287,7 @@ const registerBranchTransferBoxCloseOperation = async (params: {
     categoria: "Gasto (Cierre)",
     metodo: params.method,
     monto: amount,
-    afecta_empresa: true,
+    afecta_empresa: false,
     fecha: normalizeOperationDate(params.occurredAt),
     id_sucursal: new Types.ObjectId(branchId),
     source_key: sourceKey,
@@ -365,7 +376,7 @@ const syncDeliveryCostBoxCloseOperation = async (shipping: any) => {
     concepto: "Costo de realizar delivery",
     categoria: "Gasto (Cierre)",
     monto: amount,
-    afecta_empresa: true,
+    afecta_empresa: false,
     fecha: now.toDate(),
     id_sucursal: new Types.ObjectId(branchId),
     source_key: sourceKey,
