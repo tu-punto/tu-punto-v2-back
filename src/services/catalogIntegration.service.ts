@@ -3,7 +3,7 @@ import { ProductoModel } from "../entities/implements/ProductoSchema";
 import { SucursalModel } from "../entities/implements/SucursalSchema";
 import { VendedorModel } from "../entities/implements/VendedorSchema";
 import { ProductPromotionModel } from "../entities/implements/ProductPromotionSchema";
-import { canAccessSellerProductInfoByCommission } from "../utils";
+import { isCatalogSellerEligible } from "../utils/catalogSellerEligibility";
 import { createVariantKey } from "../utils/variantKey";
 import { ProductPromotionService } from "./productPromotion.service";
 
@@ -68,15 +68,16 @@ const commercialInfoScore = (combination: any) => {
 const buildSnapshot = async () => {
   const sellers = await VendedorModel.find({})
     .select(
-      "nombre apellido marca mail telefono fecha_vigencia comision_porcentual comision_fija pago_sucursales"
+      "nombre apellido marca mail telefono fecha_vigencia declinacion_servicio_fecha comision_porcentual comision_fija pago_sucursales"
     )
     .lean();
 
   const eligibleSellers = sellers.filter((seller: any) =>
-    canAccessSellerProductInfoByCommission({
+    isCatalogSellerEligible({
       comision_porcentual: Number(seller?.comision_porcentual ?? 0),
       comision_fija: Number(seller?.comision_fija ?? 0),
-      fecha_vigencia: seller?.fecha_vigencia
+      fecha_vigencia: seller?.fecha_vigencia,
+      declinacion_servicio_fecha: seller?.declinacion_servicio_fecha
     })
   );
   const eligibleSellerIds = new Set(eligibleSellers.map((seller: any) => String(seller._id)));

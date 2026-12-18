@@ -1,3 +1,4 @@
+import { formatCatalogProductName } from "../utils/catalogProductName";
 import { Types } from "mongoose";
 import { PedidoModel } from "../entities/implements/PedidoSchema";
 import { ProductoModel } from "../entities/implements/ProductoSchema";
@@ -6,7 +7,7 @@ import { VendedorModel } from "../entities/implements/VendedorSchema";
 import { CounterModel } from "../entities/implements/CounterSchema";
 import { VentaModel } from "../entities/implements/VentaSchema";
 import { SaleRepository } from "../repositories/sale.repository";
-import { canAccessSellerProductInfoByCommission } from "../utils";
+import { isCatalogSellerEligible } from "../utils/catalogSellerEligibility";
 import { createVariantKey } from "../utils/variantKey";
 import { InventoryAuditService } from "./inventoryAudit.service";
 
@@ -270,8 +271,8 @@ const createOrder = async (payload: CatalogOrderPayload) => {
   if (invalidSeller) throw new Error("El pedido contiene un vendedor no valido");
 
   const sellers = await VendedorModel.find({ _id: { $in: payload.items.map((item) => item.internalSellerId) } })
-    .select("comision_porcentual comision_fija fecha_vigencia").lean();
-  const eligible = new Set(sellers.filter((seller: any) => canAccessSellerProductInfoByCommission(seller)).map((seller: any) => String(seller._id)));
+    .select("comision_porcentual comision_fija fecha_vigencia declinacion_servicio_fecha").lean();
+  const eligible = new Set(sellers.filter((seller: any) => isCatalogSellerEligible(seller)).map((seller: any) => String(seller._id)));
   if (payload.items.some((item) => !eligible.has(text(item.internalSellerId)))) {
     throw new Error("Uno de los vendedores ya no esta habilitado para el catalogo");
   }
@@ -348,7 +349,7 @@ const createOrder = async (payload: CatalogOrderPayload) => {
         precio_original: Math.max(0, Number(item.unitPrice) || 0),
         utilidad: 0,
         deposito_realizado: false,
-        nombre_variante: reserved.variantLabelSnapshot || "",
+        nombre_variante: formatCatalogProductName(reserved.productNameSnapshot, reserved.variantAttributesSnapshot, reserved.variantLabelSnapshot),
         variantes: reserved.variantAttributesSnapshot,
         variantKey: reserved.internalVariantKey
       } as any);

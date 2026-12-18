@@ -1,3 +1,4 @@
+import { formatCatalogProductName } from "../utils/catalogProductName";
 import { format } from "date-fns";
 import { Types } from "mongoose";
 
@@ -421,7 +422,9 @@ const getSalesByShippingId = async (pedidoId: string) => {
   const ventas = sales.map((sale) => ({
     key: sale.producto._id,
     producto: sale.producto.nombre_producto,
-    nombre_variante: sale.nombre_variante,
+    nombre_variante: (pedido as any).origen_pedido === "catalogo"
+      ? formatCatalogProductName(sale.producto.nombre_producto, sale.variantes, sale.nombre_variante)
+      : sale.nombre_variante,
     precio_unitario: sale.precio_unitario,
     // The original selling price remains stored for later restoration, but it
     // must not be presented as the active price while pickup is free.
