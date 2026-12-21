@@ -14,3 +14,15 @@ export const formatCatalogProductName = (
   if (label.toLowerCase().startsWith(`${name.toLowerCase()} - `)) return label;
   return `${name} - ${label}`;
 };
+
+/** Recover older order variants from the product when the sale has no attributes. */
+export const resolveCatalogSaleName = (sale: any): string => {
+  const own = sale?.variantes instanceof Map ? Object.fromEntries(sale.variantes) : sale?.variantes;
+  const hasAttributes = own && typeof own === "object" && Object.values(own).some((value) => String(value ?? "").trim());
+  let variants = sale?.variantes;
+  if (!hasAttributes && sale?.variantKey && Array.isArray(sale?.producto?.sucursales)) {
+    const combinations = sale.producto.sucursales.flatMap((branch: any) => branch?.combinaciones || []);
+    variants = combinations.find((combination: any) => combination?.variantKey === sale.variantKey)?.variantes;
+  }
+  return formatCatalogProductName(sale?.producto?.nombre_producto, variants, sale?.nombre_variante);
+};

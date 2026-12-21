@@ -1,4 +1,4 @@
-import { formatCatalogProductName } from "../utils/catalogProductName";
+import { resolveCatalogSaleName } from "../utils/catalogProductName";
 import { IPedidoDocument } from "../entities/documents/IPedidoDocument";
 import { PedidoModel } from "../entities/implements/PedidoSchema";
 import { VentaExternaModel } from "../entities/implements/VentaExternaSchema";
@@ -1244,7 +1244,7 @@ const getShippingById = async (id: string) => {
         ...sale,
         precio_original: resolveShippingSaleOriginalPrice(sale),
         ...(base.origen_pedido === "catalogo" ? {
-          nombre_variante: formatCatalogProductName(sale.producto?.nombre_producto, sale.variantes, sale.nombre_variante),
+          nombre_variante: resolveCatalogSaleName(sale),
         } : {}),
       }))
     : [];

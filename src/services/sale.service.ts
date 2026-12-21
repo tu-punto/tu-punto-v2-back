@@ -1,4 +1,4 @@
-import { formatCatalogProductName } from "../utils/catalogProductName";
+import { resolveCatalogSaleName } from "../utils/catalogProductName";
 import { format } from "date-fns";
 import { Types } from "mongoose";
 
@@ -423,7 +423,7 @@ const getSalesByShippingId = async (pedidoId: string) => {
     key: sale.producto._id,
     producto: sale.producto.nombre_producto,
     nombre_variante: (pedido as any).origen_pedido === "catalogo"
-      ? formatCatalogProductName(sale.producto.nombre_producto, sale.variantes, sale.nombre_variante)
+      ? resolveCatalogSaleName(sale)
       : sale.nombre_variante,
     precio_unitario: sale.precio_unitario,
     // The original selling price remains stored for later restoration, but it
