@@ -541,6 +541,9 @@ const attachSimplePackageFieldsToShipping = async (shipping: any) => {
     precio_entre_sucursal: Number((simplePackage as any)?.precio_entre_sucursal || 0),
     amortizacion_vendedor: Number((simplePackage as any)?.amortizacion_vendedor || 0),
     deuda_comprador: Number((simplePackage as any)?.deuda_comprador || 0),
+    vendedor: (simplePackage as any)?.vendedor || "",
+    telefono_vendedor: (simplePackage as any)?.telefono_vendedor || "",
+    carnet_vendedor: (simplePackage as any)?.carnet_vendedor || "",
   };
 };
 
@@ -584,6 +587,7 @@ const attachSimplePackageFieldsToShippings = async (rows: any[]) => {
       precio_entre_sucursal: Number((simplePackage as any)?.precio_entre_sucursal || 0),
       amortizacion_vendedor: Number((simplePackage as any)?.amortizacion_vendedor || 0),
       deuda_comprador: Number((simplePackage as any)?.deuda_comprador || 0),
+      vendedor: (simplePackage as any)?.vendedor || "",
     };
   });
 };
