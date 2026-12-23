@@ -867,6 +867,10 @@ const updateSimplePackageByID = async (params: {
         : { ...resolvedBranchRoutePricing, precio_entre_sucursal: nextBranchRoutePrice };
   const currentPackageSize = normalizePackageSize(existing.package_size);
   const currentPackagePrice = roundCurrency(toNumber(existing.precio_paquete, existing.precio_paquete_unitario || 0));
+  const currentOriginBranchId = toTrimmed((existing as any)?.origen_sucursal?._id ?? existing.origen_sucursal ?? (existing as any)?.sucursal?._id ?? existing.sucursal);
+  const currentDestinationBranchId = toTrimmed((existing as any)?.destino_sucursal?._id ?? existing.destino_sucursal);
+  const preservePackagePrice = nextPackageSize === currentPackageSize &&
+    nextOriginBranchId === currentOriginBranchId && nextDestinationBranchId === currentDestinationBranchId;
   const useSameBranchRoutePackagePricing =
     String(nextOriginBranchId || "") === String(nextDestinationBranchId || "") &&
     Boolean(resolvedBranchRoutePricing.routeId);
@@ -879,7 +883,9 @@ const updateSimplePackageByID = async (params: {
       )
     : 1;
   const nextPrecioPaquete =
-    hasFixedPackagePrice
+    preservePackagePrice
+      ? currentPackagePrice
+      : hasFixedPackagePrice
       ? roundCurrency(Number(seller.precio_paquete) * (nextPackageSize === "grande" ? 2 : 1))
       : useSameBranchRoutePackagePricing
       ? await PackageEscalationConfigService.getSimpleUnitPriceForPosition({
@@ -985,9 +991,9 @@ const updateSimplePackageByID = async (params: {
     updatePayload.metodo_pago = method;
     updatePayload.saldo_cobrar = roundCurrency(nextDeudaComprador + nextSaldoPorPaquete);
     updatePayload.precio_entre_sucursal = pricing.precio_entre_sucursal;
-    updatePayload.amortizacion_vendedor = nextAmortizacionVendedor;
+    updatePayload.amortizacion_vendedor = pricing.amortizacion_vendedor;
     updatePayload.deuda_comprador = nextDeudaComprador;
-    updatePayload.monto_paga_vendedor = nextAmortizacionVendedor;
+    updatePayload.monto_paga_vendedor = pricing.amortizacion_vendedor;
     updatePayload.monto_paga_comprador = nextDeudaComprador;
     if (typeof params.payload?.is_external === "boolean") {
       updatePayload.is_external = params.payload.is_external;
