@@ -478,7 +478,7 @@ export const resetSellerPasswordController = async (req: Request, res: Response)
     let user = normalizedMail ? await UserService.findByEmailService(normalizedMail) : null;
 
     if (!user) {
-      user = await UserModel.findOne({ vendedor: sellerId }).lean();
+      user = await UserModel.findOne({ vendedor: sellerId });
     }
 
     if (!user) {

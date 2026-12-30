@@ -1,4 +1,4 @@
-import { Types } from "mongoose";
+import { Document, Types } from "mongoose";
 import { normalizeUserRole } from "../constants/roles";
 import {
   IMaintenanceModeDocument,
@@ -36,7 +36,7 @@ const normalizeAllowedUserIds = (value: unknown): string[] => {
   );
 };
 
-const buildMaintenanceDto = (doc: Partial<IMaintenanceModeDocument> & { _id?: unknown }) => ({
+const buildMaintenanceDto = (doc: Partial<Omit<IMaintenanceModeDocument, keyof Document>> & { _id?: unknown }) => ({
   _id: String(doc?._id || ""),
   configKey: normalizeText(doc?.configKey) || GLOBAL_CONFIG_KEY,
   enabled: Boolean(doc?.enabled),

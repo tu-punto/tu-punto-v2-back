@@ -346,6 +346,7 @@ const buildSimplePackageRecord = async (params: {
   originBranchId?: string;
   deliveryEscalationSpaces?: number;
   allowManualBranchPrice?: boolean;
+  monthlyPackageCount: number;
 }) => {
   const {
     row,
@@ -356,6 +357,7 @@ const buildSimplePackageRecord = async (params: {
     originBranchId,
     deliveryEscalationSpaces,
     allowManualBranchPrice,
+    monthlyPackageCount,
   } = params;
   ensureBuyerIdentity(row);
   ensureDescription(row);
@@ -396,10 +398,14 @@ const buildSimplePackageRecord = async (params: {
           String(row?.precio_entre_sucursal).trim() !== ""
         ? roundCurrency(Math.max(0, toNumber(row?.precio_entre_sucursal, deliveryPricing.total)))
         : deliveryPricing.total;
-  if (seller?.precio_paquete === null || seller?.precio_paquete === undefined) {
-    throw new Error("El vendedor debe tener configurado un precio fijo de paquete");
-  }
-  const precioPaquete = roundCurrency(Math.max(0, Number(seller.precio_paquete)));
+  const hasFixedPackagePrice = seller?.precio_paquete !== null && seller?.precio_paquete !== undefined;
+  const precioPaquete = hasFixedPackagePrice
+    ? roundCurrency(Math.max(0, Number(seller.precio_paquete)) * (packageSize === "grande" ? 2 : 1))
+    : await PackageEscalationConfigService.getSimpleUnitPriceForPosition({
+        routeId: branchRoutePricing.routeId,
+        position: monthlyPackageCount + index + 1,
+        packageSize,
+      });
   const precioPaqueteUnitario = precioPaquete;
   const amortizacionVendedor = roundCurrency(toNumber(row?.amortizacion_vendedor ?? seller?.amortizacion ?? 0));
   if (amortizacionVendedor < 0) {
@@ -470,6 +476,7 @@ const registerSimplePackages = async (params: {
   }
 
   const seller = await resolveSeller(sellerId);
+  const monthlyPackageCount = await SimplePackageRepository.countSimplePackagesForSellerInCurrentMonth(sellerId);
   const startPackageNumber = await SimplePackageRepository.getNextPackageNumberForSeller(sellerId);
   const totalDeliverySpaces = paquetes.reduce((sum, row) => {
     const destinationBranchId = toTrimmed(row?.destino_sucursal_id ?? row?.destino_sucursal);
@@ -487,6 +494,7 @@ const registerSimplePackages = async (params: {
         sellerId,
         originBranchId,
         deliveryEscalationSpaces: totalDeliverySpaces,
+        monthlyPackageCount,
         allowManualBranchPrice: role === "admin" || role === "operator" || role === "superadmin",
       })
     )
@@ -1290,6 +1298,12 @@ const generateSellerPaymentAuditSimplePackagesWorkbook = async (params?: {
 };
 
 export const SimplePackageService = {
+  // Shared builders: external integrations supply trusted seller data and persist
+  // the result in their transaction; they never bypass the panel's print gate.
+  buildPackageRecord: buildSimplePackageRecord,
+  buildShippingPayload: buildSimplePackageShippingPayload,
+  buildSalePayload: buildSimplePackageSalePayload,
+  resolveBranchRoutePricing,
   registerSimplePackages,
   getSimplePackagesList,
   getUploadedSimplePackageSellers,

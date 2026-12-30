@@ -6,6 +6,7 @@ import { IVenta } from "../entities/IVenta";
 import { IVentaDocument } from "../entities/documents/IVentaDocument";
 import { Types } from 'mongoose';
 import { applySellerCommissionCap } from "../utils/commissionCap";
+import { calculateSellerCommission } from "../utils/sellerCommission";
 
 const resolveSaleCommissionConfig = async (sale: IVenta) => {
   const vendedor = await VendedorModel.findById(sale.id_vendedor || sale.vendedor)
@@ -14,27 +15,11 @@ const resolveSaleCommissionConfig = async (sale: IVenta) => {
 
   const totalVenta = Number(sale.precio_unitario || 0) * Number(sale.cantidad || 1);
   const branchId = String((sale as any)?.sucursal || "").trim();
-  const useBranchCommission = Boolean((vendedor as any)?.comision_diferente_por_sucursal);
-
-  if (vendedor && useBranchCommission && branchId) {
-    const branch = Array.isArray((vendedor as any)?.pago_sucursales)
-      ? (vendedor as any).pago_sucursales.find((payment: any) =>
-          String(payment?.id_sucursal?._id || payment?.id_sucursal || "").trim() === branchId
-        )
-      : null;
-
-    const percent = Number(branch?.comision_porcentual ?? 0);
-    const fixed = Number(branch?.comision_fija ?? 0);
-    return { comision: totalVenta * (percent / 100) + fixed };
-  }
-
-  const percent = Number((vendedor as any)?.comision_porcentual ?? 0);
-  const fixed = Number((vendedor as any)?.comision_fija ?? 0);
-  return { comision: totalVenta * (percent / 100) + fixed };
+  return { comision: calculateSellerCommission(vendedor, branchId, totalVenta) };
 };
 
 
-const findAll = async (): Promise<IVentaDocument[]> => {
+const findAll = async () => {
   return await VentaModel.find().populate(['producto', 'pedido', 'vendedor']).lean().exec();
 };
 
@@ -43,7 +28,7 @@ const findByPedidoDateRange = async (
   from?: Date,
   to?: Date,
   sucursalIds?: string[]
-): Promise<IVentaDocument[]> => {
+) => {
   const validSucursalIds = (sucursalIds || []).filter((id) => Types.ObjectId.isValid(id));
 
   if (!from && !to && !validSucursalIds.length) {

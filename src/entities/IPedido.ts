@@ -1,6 +1,7 @@
 import { Types } from 'mongoose';
 
 export interface IPedido {
+  external_integration_id?: Types.ObjectId;
   _id?: Types.ObjectId;
 
   cliente: string;

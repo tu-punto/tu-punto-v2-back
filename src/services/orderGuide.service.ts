@@ -1,4 +1,5 @@
 import { CounterModel } from "../entities/implements/CounterSchema";
+import { ClientSession } from "mongoose";
 
 const GUIDE_COUNTER_KEY = "order_guide";
 const GUIDE_NUMBER_LIMIT = 99999;
@@ -48,20 +49,20 @@ const resolveGuideSuffix = (order: any): number => {
     : resolveGuideBinarySuffix(order);
 };
 
-const getNextGuideSequence = async (): Promise<number> => {
+const getNextGuideSequence = async (session?: ClientSession): Promise<number> => {
   const counter = await CounterModel.findOneAndUpdate(
     { key: GUIDE_COUNTER_KEY },
     { $inc: { value: 1 } },
-    { new: true, upsert: true, setDefaultsOnInsert: true }
+    { new: true, upsert: true, setDefaultsOnInsert: true, session }
   ).lean();
 
   return Number(counter?.value || 1);
 };
 
-const assignOrderGuide = async <T>(order: T & any): Promise<T> => {
+const assignOrderGuide = async <T>(order: T & any, session?: ClientSession): Promise<T> => {
   if (order.numero_guia) return order;
 
-  const sequence = await getNextGuideSequence();
+  const sequence = await getNextGuideSequence(session);
   const suffix = resolveGuideSuffix(order);
   const guideCode = buildGuideCode(sequence, suffix);
 

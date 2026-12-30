@@ -1181,7 +1181,7 @@ const getShippingByIds = async (shippingIds: string[]) => {
   return await attachSimplePackageFieldsToShippings(shippings);
 };
 
-const registerShipping = async (shipping: any) => {
+const prepareShippingForCreation = async (shipping: any) => {
   if (shipping?.simple_package_order === true && !normalizeTextValue(shipping?.telefono_cliente)) {
     throw new Error("Debe ingresar el celular del comprador");
   }
@@ -1189,9 +1189,6 @@ const registerShipping = async (shipping: any) => {
   normalizeOrderPaymentData(shipping);
   await normalizeShippingBranches(shipping);
   await validateDeliveryCutoff(shipping);
-  if (shipping?.simple_package_order === true) {
-    await OrderGuideService.assignOrderGuide(shipping);
-  }
 
   if (shipping.fecha_pedido) {
     shipping.fecha_pedido = moment.tz(shipping.fecha_pedido, "America/La_Paz").format("YYYY-MM-DD HH:mm:ss");
@@ -1212,6 +1209,12 @@ const registerShipping = async (shipping: any) => {
   if (!shipping.hora_entrega_real) {
     shipping.hora_entrega_real = moment().tz("America/La_Paz").format("YYYY-MM-DD HH:mm:ss");
   }
+  return shipping;
+};
+
+const registerShipping = async (shipping: any) => {
+  await prepareShippingForCreation(shipping);
+  if (shipping?.simple_package_order === true) await OrderGuideService.assignOrderGuide(shipping);
   const savedShipping = await ShippingRepository.registerShipping(shipping);
   await AdelantoTuPuntoService.syncForShipping(savedShipping);
   await BoxCloseService.syncDeliveryCostBoxCloseOperation(savedShipping).catch((error) => {
@@ -1900,6 +1903,9 @@ const deleteShippingById = async (id: string, auditActor?: InventoryAuditActor) 
     }
   }
 
+  if (pedido.external_integration_id && (pedido as any).simple_package_source_id) {
+    await VentaExternaModel.updateOne({ _id: (pedido as any).simple_package_source_id, pedido_ref: pedido._id }, { $set: { anulado: true, anulado_en: new Date(), estado_pedido: "Cancelado", delivered: false } });
+  }
   await ShippingRepository.deleteById(id);
   await FinanceStatsAggregateService.markDateDirty((pedido as any)?.fecha_pedido || new Date());
   return { success: true };
@@ -2678,6 +2684,7 @@ const markSellerWithdrawal = async (params: {
 };
 
 export const ShippingService = {
+  prepareShippingForCreation,
   getAllShippings,
   getShippingDashboardList,
   getShippingsList,

@@ -6,6 +6,7 @@ import { SaleRepository } from "../repositories/sale.repository";
 import { SellerService } from "./seller.service";
 import { ProductService } from "./product.service";
 import { PedidoModel } from "../entities/implements/PedidoSchema";
+import { ProductoModel } from "../entities/implements/ProductoSchema";
 import { VendedorModel } from "../entities/implements/VendedorSchema";
 import { SimplePackageRepository } from "../repositories/simplePackage.repository";
 import { applySellerCommissionCap } from "../utils/commissionCap";
@@ -315,8 +316,14 @@ const adjustStockForSale = async (sale: any, delta: number) => {
     throw new Error("No hay stock suficiente para completar la operacion.");
   }
 
-  sucursal.combinaciones[index].stock = nextStock;
-  await (product as any).save();
+  // Compare-and-increment prevents panel operations from overwriting a stock
+  // decrement committed concurrently by the external API.
+  const branchIndex = product.sucursales.indexOf(sucursal);
+  const stockPath = `sucursales.${branchIndex}.combinaciones.${index}.stock`;
+  const changed = await ProductoModel.updateOne({ _id: productId, [stockPath]: currentStock, [`sucursales.${branchIndex}.id_sucursal`]: sucursalId,
+    ...(sucursal.combinaciones[index].variantKey ? { [`sucursales.${branchIndex}.combinaciones.${index}.variantKey`]: sucursal.combinaciones[index].variantKey } : {}),
+  }, { $inc: { [stockPath]: delta } });
+  if (changed.modifiedCount !== 1) throw new Error("El stock cambio durante la operacion; vuelve a intentarlo");
   return {
     productId,
     productNameSnapshot: normalizeText(product.nombre_producto) || "Producto",
@@ -768,7 +775,8 @@ const updateSaleById = async (id: string, fields: any, auditActor?: InventoryAud
   } as any);
   await InternalOrderReservationService.syncOrderReservationsSafe(String(venta.pedido?._id || venta.pedido));
 
-  await SellerService.updateSellerSaldo(venta.vendedor, addPendingSaldo);
+  const pendingExternal = venta.pedido?.external_integration_id && !["Entregado", "interno"].includes(String(venta.pedido.estado_pedido));
+  if (!pendingExternal) await SellerService.updateSellerSaldo(venta.vendedor, addPendingSaldo);
   await FinanceStatsAggregateService.markDateDirty(venta?.pedido?.fecha_pedido || new Date());
   await recordSaleAudit({
     eventType: "sale_stock_adjusted",
@@ -796,7 +804,8 @@ const deleteSaleById = async (id: string, id_sucursal?: string, auditActor?: Inv
     ? -Number(venta.utilidad)
     : subtotal - Number(venta.utilidad);
 
-  const resSaldo = await SellerService.updateSellerSaldo(venta.vendedor, -addPendingSaldo);
+  const pendingExternal = venta.pedido?.external_integration_id && !["Entregado", "interno"].includes(String(venta.pedido.estado_pedido));
+  const resSaldo = pendingExternal ? true : await SellerService.updateSellerSaldo(venta.vendedor, -addPendingSaldo);
   if (!resSaldo) {
     return null;
   }

@@ -4,6 +4,7 @@ import cors from "cors";
 import cookieParser from "cookie-parser";
 import connectToMongoDB from "./config/mongoConnection";
 import routes from "./routes";
+import { initializeExternalIntegration } from "./services/externalDelivery.service";
 import { seedSucursal } from "./seeds/seedSucursal";
 import { seedUser } from "./seeds/seedUser";
 import { seedFinanceFluxCategory } from "./seeds/seedFinanceFluxCategory";
@@ -20,6 +21,7 @@ const client_url2 = process.env.CLIENT_URL_2 || "http://localhost:5173";
 validateProductionSecrets();
 
 connectToMongoDB().then(async () => {
+  await initializeExternalIntegration();
   //await seedSucursal();
   //await seedUser();
   // await seedFinanceFluxCategory();
@@ -31,6 +33,7 @@ connectToMongoDB().then(async () => {
     })
   );
 
+  app.use(["/integration/deliveries", "/external-integrations"], express.json({ limit: "32kb", strict: true }));
   app.use(express.json());
   app.use(cookieParser());
   app.use(express.urlencoded({ extended: false }));
@@ -48,6 +51,11 @@ connectToMongoDB().then(async () => {
   });
 
   app.use(routes);
+  app.use((error: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (!req.path.startsWith("/integration/deliveries") && !req.path.startsWith("/external-integrations")) return next(error);
+    const tooLarge = error?.type === "entity.too.large";
+    res.status(tooLarge ? 413 : 400).json({ success: false, error: { code: tooLarge ? "PAYLOAD_TOO_LARGE" : "INVALID_JSON", message: tooLarge ? "El cuerpo no puede superar 32 KiB" : "Solicitud JSON invalida" } });
+  });
   NotificationService.startReminderScheduler();
   SellerService.startAutoRenewalScheduler();
   FinanceStatsAggregateService.startReconcileScheduler();
