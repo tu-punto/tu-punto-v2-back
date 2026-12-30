@@ -117,7 +117,7 @@ const findServiceIncomeByDateRange = async (
     .exec();
 };
 
-const findAllDebts = async (): Promise<IFlujoFinancieroDocument[]> => {
+const findAllDebts = async () => {
   return await FlujoFinancieroModel.find({
     esDeuda: true,
     id_vendedor: { $ne: null },

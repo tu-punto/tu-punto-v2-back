@@ -5,3 +5,4 @@ dist/
 src/api/drive/pk.json
 qz-certs/
 exports/
+tests/.tmp/

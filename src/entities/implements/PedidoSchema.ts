@@ -2,6 +2,7 @@ import { Schema, model, Types } from 'mongoose';
 import { IPedidoDocument } from '../documents/IPedidoDocument';
 
 const PedidoSchema = new Schema({
+  external_integration_id: { type: Types.ObjectId, ref: "ExternalIntegration", required: false },
   cliente: {
     type: String,
     required: true
@@ -249,7 +250,6 @@ const PedidoSchema = new Schema({
     type: String,
     required: false,
     default: "",
-    index: true,
   },
   guia_sequence: {
     type: Number,

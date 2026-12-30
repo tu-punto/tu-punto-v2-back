@@ -4,6 +4,7 @@
   "description": "Prueba backend",
   "main": "index.js",
   "scripts": {
+    "test:external-api": "node --test tests/externalDelivery.test.js tests/externalDelivery.integration.test.js",
     "test": "echo \"Error: no test specified\" && exit 1",
     "dev": "node --max-old-space-size=4096 ./node_modules/ts-node-dev/lib/bin.js --poll src/index.ts",
     "build": "tsc",
@@ -15,6 +16,9 @@
     "recalculate:late-pickup-fees": "ts-node src/scripts/recalculateLatePickupFees20Days.ts",
     "cleanup:bad-renewals": "ts-node src/scripts/deleteBadEncodedRenewals.ts",
     "export:audit-products": "ts-node src/scripts/exportAuditProducts.ts"
+  },
+  "overrides": {
+    "mongoose": { "mongodb": "^6.22.0" }
   },
   "author": "",
   "license": "ISC",

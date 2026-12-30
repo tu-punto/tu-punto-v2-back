@@ -1298,6 +1298,12 @@ const generateSellerPaymentAuditSimplePackagesWorkbook = async (params?: {
 };
 
 export const SimplePackageService = {
+  // Shared builders: external integrations supply trusted seller data and persist
+  // the result in their transaction; they never bypass the panel's print gate.
+  buildPackageRecord: buildSimplePackageRecord,
+  buildShippingPayload: buildSimplePackageShippingPayload,
+  buildSalePayload: buildSimplePackageSalePayload,
+  resolveBranchRoutePricing,
   registerSimplePackages,
   getSimplePackagesList,
   getUploadedSimplePackageSellers,

@@ -145,7 +145,7 @@ const ensureObjectId = (value: string, label: string) => {
 };
 
 const buildAnnouncementDto = (
-  announcement: Partial<IServiceAnnouncementDocument> & { _id?: unknown },
+  announcement: Partial<Omit<IServiceAnnouncementDocument, keyof import("mongoose").Document>> & { _id?: unknown },
   receipt?: { acknowledgedAt?: Date | null; acceptedAt?: Date | null } | null
 ) => ({
   _id: String(announcement?._id || ""),

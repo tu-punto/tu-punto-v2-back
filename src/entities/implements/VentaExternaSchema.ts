@@ -416,7 +416,6 @@ const VentaExternaSchema = new Schema({
         type: String,
         required: false,
         default: "",
-        index: true,
     },
     guia_sequence: {
         type: Number,

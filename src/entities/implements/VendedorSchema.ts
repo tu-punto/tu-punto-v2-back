@@ -99,6 +99,7 @@ export const VendedorSchema = new Schema({
     }
   }],
 
+  external_api_revision: { type: Number, default: 0, select: false },
   comision_porcentual: {
     type: Number,
     default: 0
