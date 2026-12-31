@@ -4,6 +4,20 @@ Versión del contrato: 1.0. Fecha: 29 de diciembre de 2026.
 
 Esta guía está dirigida a vendedores y a las personas que desarrollan sus tiendas, catálogos o sistemas. La integración registra entregas en Tu Punto sin tener que cargarlas manualmente en el panel.
 
+## Antes de empezar: quién hace cada parte
+
+Conectar un sistema requiere configurar la cuenta en Tu Punto y desarrollar la conexión en el sistema externo. Crear una clave o importar el archivo OpenAPI no conecta automáticamente una tienda, catálogo o página.
+
+| Responsable | Qué debe hacer | Dónde se explica |
+| --- | --- | --- |
+| Administración de Tu Punto | Preparar la base de datos con transacciones, desplegar y habilitar la API, confirmar la URL del ambiente y la disponibilidad del servicio. | Sección 16. |
+| Vendedor | Crear una integración, guardar su clave y, si trabaja con stock, vincular sus SKU con productos, variantes y sucursales de Tu Punto. | Secciones 1 a 3. |
+| Desarrollador del sistema externo | Programar las solicitudes desde su servidor, convertir los datos de su sistema al formato de la API y gestionar resultados, errores y reintentos. | Apartado siguiente a la sección 3 y secciones 4 a 15. |
+
+**Disponibilidad:** recibir estos documentos no significa que la API ya esté habilitada. Espera la confirmación de administración antes de enviar entregas reales. Al 30 de diciembre de 2026, la habilitación de producción está pendiente de preparar MongoDB como replica set y activar la API. Esta preparación la realiza administración una vez por ambiente; no debe hacerla cada vendedor.
+
+**Qué archivo usar:** `external-delivery-api.md` es esta guía paso a paso. `external-delivery-api.openapi.json` es el contrato técnico para importar en Postman, Swagger u otra herramienta compatible. Sirve para explorar y preparar solicitudes; no instala un conector ni programa el envío automático de pedidos. Comparte ambos archivos con quien desarrolla tu sistema.
+
 ## 1. Qué necesitas
 
 - Una cuenta de vendedor con acceso vigente a Tu Punto.
@@ -38,6 +52,20 @@ Ambos empiezan en `En Espera`. Registrar por API no demuestra recepción física
 Para la misma variante almacenada en dos sucursales usa SKU externos distintos, por ejemplo `CAM-AZ-M-CENTRO` y `CAM-AZ-M-NORTE`. No envíes dos alias de la misma variante en un pedido: utiliza un único SKU y su cantidad total.
 
 Los paquetes simples no necesitan mapeos. Si una ruta no está disponible, pide a administración que revise sucursales, servicio y tarifas; no puedes suministrar una tarifa manual desde la API.
+
+### Qué debe programar el desarrollador en el sistema externo
+
+Después de configurar la integración en Tu Punto, realiza estos pasos en el backend de la tienda, catálogo o sistema que enviará las entregas:
+
+1. **Guardar la configuración.** Configura la URL del ambiente y la clave API como secretos o variables de entorno del servidor (sección 4). Usa claves distintas para pruebas y producción. El navegador debe llamar a tu backend; tu backend llama a Tu Punto.
+2. **Definir cuándo crear la entrega.** Elige el evento de tu sistema que debe enviarla, por ejemplo una confirmación del operador. Configurar esta API no hace que Tu Punto detecte automáticamente las compras de tu tienda. El cobro o la confirmación de pago de tu sistema tampoco se registra automáticamente como pago en Tu Punto.
+3. **Preparar los datos.** Elige `stock` o `simple`, consulta los recursos habilitados y convierte los datos del pedido al formato de las secciones 5 a 7. En stock, usa los SKU previamente vinculados; en simple no necesitas esos vínculos. Las tarifas y los precios que calcula Tu Punto siguen las reglas descritas en esta guía.
+4. **Asignar una referencia estable.** Guarda un `externalOrderId` único para cada pedido que quieras registrar en esa integración. Conserva la misma referencia y el mismo contenido cuando reintentes esa entrega; no generes una referencia nueva por cada intento (secciones 9 y 10).
+5. **Enviar y guardar el resultado.** Llama a `POST /integration/deliveries` desde el servidor con la autenticación indicada. Guarda la referencia, los identificadores y la respuesta de Tu Punto asociados al pedido de tu sistema. Revisa los ejemplos cURL y JavaScript de las secciones 11 y 12.
+6. **Gestionar fallos y consultas.** Si se pierde la respuesta, consulta la referencia o reintenta según la sección 10. Aplica el tratamiento de errores y límites de las secciones 13 y 14; muestra al operador si la entrega quedó registrada o necesita revisión. La consulta de la sección 9 permite recuperar el resultado y el estado actual; programa esa consulta si tu sistema necesita mostrarlo.
+7. **Probar antes de automatizar.** Coordina un ambiente de pruebas con administración. Comprueba creación, consulta, repetición de una solicitud sin duplicar entregas y tratamiento de errores. Prueba cada tipo de entrega que vayas a utilizar. Solo envía pedidos reales cuando administración confirme la habilitación de producción.
+
+Si tu plataforma no permite ejecutar código de servidor, necesitarás que tu desarrollador prepare un backend o un conector con esa capacidad. No coloques la clave API en scripts públicos para sustituir ese backend.
 
 ## 4. URL y autenticación
 

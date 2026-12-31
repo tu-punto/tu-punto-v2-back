@@ -3,7 +3,7 @@
   "info": {
     "title": "Tu Punto · API de entregas externas",
     "version": "1.0.0",
-    "description": "Integración de servidor a servidor. Configure la URL base y una clave por integración. Stock y simple entre sucursales habilitadas. No admite cambios de estado ni confirmación de pagos. Cuerpo máximo: 32 KiB. Límites: 60 solicitudes/minuto por clave, 300 por socket, 1000 globales. La guía completa está en /integration/docs."
+    "description": "Integración de servidor a servidor. Administración debe confirmar la habilitación del ambiente. El vendedor crea la integración y vincula SKU para stock en el panel de Tu Punto. El desarrollador del sistema externo debe programar el envío, guardar la clave en su servidor y gestionar respuestas, referencias y reintentos: importar este archivo no conecta automáticamente una tienda. Configure la URL base y una clave por integración. Stock y simple entre sucursales habilitadas. No admite cambios de estado ni confirmación de pagos. Cuerpo máximo: 32 KiB. Límites: 60 solicitudes/minuto por clave, 300 por socket, 1000 globales. La guía completa está en external-delivery-api.md y en /integration/docs."
   },
   "servers": [{ "url": "{baseUrl}", "variables": { "baseUrl": { "default": "http://localhost:3000", "description": "Reemplazar por la URL del backend del ambiente; usar HTTPS fuera del desarrollo local." } } }],
   "security": [{ "IntegrationKey": [] }],
